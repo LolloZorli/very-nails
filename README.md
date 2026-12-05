@@ -17,7 +17,7 @@ Backend: `cd backend && DB_URL=... DB_USER=... DB_PASSWORD=... ADMIN_PHONE=... A
 Frontend: `cd frontend && npm install && npm run dev` (apre http://localhost:5173)
 
 ## CI, immagini Docker e deploy
-GitHub Actions esegue in parallelo la build del frontend e `mvn verify` sul backend (inclusi i test) a ogni pull request e push su `main`. Se entrambi passano, un push su `main` costruisce l'immagine Docker e la pubblica su GitHub Container Registry (GHCR) con i tag `latest` e `sha-<commit>`. Poi viene avviato il deploy Render tramite il secret `RENDER_DEPLOY_HOOK`.
+GitHub Actions esegue in parallelo la build del frontend e `mvn verify` sul backend (inclusi i test) a ogni pull request e push su qualsiasi branch. Se entrambi passano, un push sul branch predefinito costruisce l'immagine Docker e la pubblica su GitHub Container Registry (GHCR) con i tag `latest` e `sha-<commit>`. Poi viene avviato il deploy Render tramite il secret `RENDER_DEPLOY_HOOK`.
 
 L'immagine si trova in `ghcr.io/<proprietario>/<repository>`. GitHub crea i nuovi pacchetti container come **privati**: per renderli scaricabili pubblicamente, dopo la prima pubblicazione apri il pacchetto in GitHub → **Package settings** → **Change visibility** → **Public**. Il deploy Render attuale continua a costruire dal repository; l'immagine GHCR è pubblicata come artefatto versionato.
 
