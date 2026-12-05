@@ -1,0 +1,25 @@
+package com.verynails;
+
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+
+@SpringBootApplication
+public class Application {
+  public static void main(String[] args) { SpringApplication.run(Application.class, args); }
+
+  /** Crea/aggiorna l'account di Veronica (ADMIN) dalle variabili ADMIN_PHONE e ADMIN_PASSWORD. */
+  @Bean CommandLineRunner admin(UserRepo users) {
+    return x -> {
+      String ph = System.getenv("ADMIN_PHONE"), pw = System.getenv("ADMIN_PASSWORD");
+      if (ph == null || pw == null) return;
+      String p = ph.replaceAll("[^0-9+]", "");
+      AppUser u = users.findByPhone(p).orElseGet(AppUser::new);
+      if (u.name == null) u.name = "Veronica";
+      u.phone = p; u.role = "ADMIN"; u.passwordHash = new BCryptPasswordEncoder().encode(pw);
+      users.save(u);
+    };
+  }
+}

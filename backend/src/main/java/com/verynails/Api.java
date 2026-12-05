@@ -1,0 +1,188 @@
+package com.verynails;
+
+import com.verynails.Catalog.Item;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.*;
+import java.util.*;
+import java.util.stream.Collectors;
+
+import static org.springframework.http.HttpStatus.*;
+
+@RestController @RequestMapping("/api")
+public class Api {
+  public record Reg(String name, String phone, String password) {}
+  public record Login(String phone, String password) {}
+  public record Edit(String start, Integer minutes) {}
+  public record Book(String serviceId, Map<String, Integer> extras, String start) {}
+  public record UserView(Long id, String name, String phone, String role, int stamps, int goal, int freeUsed, int totalVisits) {}
+  public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone) {}
+
+  private static final ZoneId ROME = ZoneId.of("Europe/Rome");
+  private final UserRepo users; private final BookingRepo bookings; private final Security sec; private final JdbcTemplate jdbc;
+  private final BCryptPasswordEncoder enc = new BCryptPasswordEncoder();
+
+  public Api(UserRepo users, BookingRepo bookings, Security sec, JdbcTemplate jdbc) {
+    this.users = users; this.bookings = bookings; this.sec = sec; this.jdbc = jdbc;
+  }
+
+  private static ResponseStatusException err(HttpStatus s, String m) { return new ResponseStatusException(s, m); }
+  private static String phone(String p) { return p == null ? "" : p.replaceAll("[^0-9+]", ""); }
+  private static void admin(AppUser u) { if (!"ADMIN".equals(u.role)) throw err(FORBIDDEN, "Solo per il negozio"); }
+  private UserView view(AppUser u) { return new UserView(u.id, u.name, u.phone, u.role, u.stamps, Catalog.GOAL, u.freeUsed, u.totalVisits); }
+
+  private BookingView view(Booking b) {
+    AppUser c = users.findById(b.userId).orElse(null);
+    Item s = Catalog.find(Catalog.SERVICES, b.serviceId);
+    String ex = Arrays.stream(b.extras.split(",")).filter(x -> !x.isBlank()).map(x -> {
+      String[] p = x.split(":"); Item i = Catalog.find(Catalog.EXTRAS, p[0]);
+      return (i == null ? p[0] : i.name()) + (p[1].equals("1") ? "" : " ×" + p[1]);
+    }).collect(Collectors.joining(", "));
+    return new BookingView(b.id, s == null ? b.serviceId : s.name(), ex, b.startAt.toString(), b.startAt.plusMinutes(b.minutes).toString(), b.minutes, b.price, b.free, b.status,
+      c == null ? "" : c.name, c == null ? "" : c.phone);
+  }
+
+  // ---------- accesso ----------
+  @PostMapping("/auth/register")
+  public Map<String, Object> register(@RequestBody Reg r) {
+    String ph = phone(r.phone());
+    if (r.name() == null || r.name().isBlank() || ph.length() < 6 || r.password() == null || r.password().length() < 6)
+      throw err(BAD_REQUEST, "Inserisci nome, telefono e una password di almeno 6 caratteri");
+    if (users.findByPhone(ph).isPresent()) throw err(CONFLICT, "Questo numero è già registrato: accedi");
+    AppUser u = new AppUser(); u.name = r.name().trim(); u.phone = ph; u.passwordHash = enc.encode(r.password());
+    users.save(u);
+    return Map.of("token", sec.token(u.id), "user", view(u));
+  }
+
+  @PostMapping("/auth/login")
+  public Map<String, Object> login(@RequestBody Login r) {
+    AppUser u = users.findByPhone(phone(r.phone())).orElse(null);
+    if (u == null || r.password() == null || !enc.matches(r.password(), u.passwordHash)) throw err(UNAUTHORIZED, "Telefono o password errati");
+    return Map.of("token", sec.token(u.id), "user", view(u));
+  }
+
+  @GetMapping("/catalog")
+  public Map<String, Object> catalog() { return Map.of("services", Catalog.SERVICES, "extras", Catalog.EXTRAS, "goal", Catalog.GOAL); }
+
+  @GetMapping("/me")
+  public UserView me(@RequestAttribute("user") AppUser u) { return view(u); }
+
+  // ---------- prenotazioni ----------
+  private static boolean active(Booking b) { return b.status.equals("BOOKED") || b.status.equals("PENDING"); }
+
+  private List<String> freeSlots(LocalDate d, int minutes) {
+    List<String> out = new ArrayList<>();
+    if (d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY || minutes <= 0) return out;
+    var busy = bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream()
+      .filter(Api::active).toList();
+    LocalDateTime now = LocalDateTime.now(ROME);
+    for (int m = Catalog.OPEN; m <= Catalog.LAST_START; m += Catalog.STEP) {
+      if (m >= Catalog.LUNCH_START && m < Catalog.LUNCH_END) continue;          // pausa pranzo
+      if (m < Catalog.LUNCH_START && m + minutes > Catalog.LUNCH_START) continue; // la mattina finisce entro le 13
+      LocalDateTime s = d.atStartOfDay().plusMinutes(m), e = s.plusMinutes(Catalog.blocked(minutes));
+      if (s.isBefore(now)) continue;
+      if (busy.stream().noneMatch(b -> b.startAt.isBefore(e) && b.endAt.isAfter(s))) out.add(s.toLocalTime().toString());
+    }
+    return out;
+  }
+
+  @GetMapping("/slots")
+  public List<String> slots(@RequestParam String date, @RequestParam int minutes) { return freeSlots(LocalDate.parse(date), minutes); }
+
+  @PostMapping("/bookings") @Transactional
+  public BookingView create(@RequestAttribute("user") AppUser u, @RequestBody Book b) {
+    jdbc.queryForList("select 1 from (select pg_advisory_xact_lock(42)) t"); // evita doppie prenotazioni
+    Item s = Catalog.find(Catalog.SERVICES, b.serviceId());
+    if (s == null) throw err(BAD_REQUEST, "Servizio non valido");
+    int min = s.minutes(), price = s.price();
+    StringBuilder ex = new StringBuilder();
+    if (b.extras() != null) for (var e : b.extras().entrySet()) {
+      Item x = Catalog.find(Catalog.EXTRAS, e.getKey());
+      int q = (x == null || e.getValue() == null) ? 0 : Math.min(e.getValue(), x.maxQty());
+      if (q <= 0) continue;
+      min += x.minutes() * q; price += x.price() * q; ex.append(x.id()).append(':').append(q).append(',');
+    }
+    min = Math.min(min, Catalog.cap(s));
+    LocalDateTime start;
+    try { start = LocalDateTime.parse(b.start()); } catch (Exception e) { throw err(BAD_REQUEST, "Data non valida"); }
+    if (!freeSlots(start.toLocalDate(), min).contains(start.toLocalTime().toString()))
+      throw err(CONFLICT, "Quell'orario non è più disponibile, sceglierne un altro");
+    boolean free = u.stamps >= Catalog.GOAL && !bookings.existsByUserIdAndFreeAndStatusIn(u.id, true, List.of("PENDING", "BOOKED"));
+    if (free) price -= s.price();
+    Booking k = new Booking();
+    k.userId = u.id; k.serviceId = s.id(); k.extras = ex.toString(); k.startAt = start; k.minutes = min; k.endAt = start.plusMinutes(Catalog.blocked(min)); k.price = price; k.free = free;
+    return view(bookings.save(k));
+  }
+
+  @GetMapping("/bookings/mine")
+  public List<BookingView> mine(@RequestAttribute("user") AppUser u) {
+    return bookings.findByUserIdOrderByStartAtDesc(u.id).stream().map(this::view).toList();
+  }
+
+  @DeleteMapping("/bookings/{id}") @Transactional
+  public Map<String, Boolean> cancel(@RequestAttribute("user") AppUser u, @PathVariable Long id) {
+    Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
+    if (!k.userId.equals(u.id) && !"ADMIN".equals(u.role)) throw err(FORBIDDEN, "Non consentito");
+    if (!active(k)) throw err(CONFLICT, "Prenotazione già chiusa");
+    k.status = "CANCELLED";
+    return Map.of("ok", true);
+  }
+
+  // ---------- area negozio ----------
+  @GetMapping("/admin/agenda")
+  public List<BookingView> agenda(@RequestAttribute("user") AppUser a, @RequestParam String date) {
+    admin(a); LocalDate d = LocalDate.parse(date);
+    return bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream().map(this::view).toList();
+  }
+
+  @GetMapping("/admin/pending")
+  public List<BookingView> pending(@RequestAttribute("user") AppUser a) {
+    admin(a);
+    return bookings.findByStatusOrderByStartAt("PENDING").stream().map(this::view).toList();
+  }
+
+  /** Conferma una richiesta (o sposta/ridimensiona una prenotazione): orario e durata si possono cambiare. */
+  @PostMapping("/admin/bookings/{id}/confirm") @Transactional
+  public Map<String, Boolean> confirm(@RequestAttribute("user") AppUser a, @PathVariable Long id, @RequestBody(required = false) Edit e) {
+    admin(a);
+    jdbc.queryForList("select 1 from (select pg_advisory_xact_lock(42)) t");
+    Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
+    if (!active(k)) throw err(CONFLICT, "Prenotazione già chiusa");
+    LocalDateTime start = k.startAt; int min = k.minutes;
+    try {
+      if (e != null && e.start() != null && !e.start().isBlank()) start = LocalDateTime.parse(e.start());
+    } catch (Exception ex) { throw err(BAD_REQUEST, "Data non valida"); }
+    if (e != null && e.minutes() != null && e.minutes() >= 5 && e.minutes() <= 480) min = e.minutes();
+    final LocalDateTime fs = start, fe = start.plusMinutes(Catalog.blocked(min));
+    boolean clash = bookings.findByStartAtBetweenOrderByStartAt(fs.toLocalDate().atStartOfDay(), fs.toLocalDate().plusDays(1).atStartOfDay()).stream()
+      .anyMatch(b -> !b.id.equals(k.id) && active(b) && b.startAt.isBefore(fe) && b.endAt.isAfter(fs));
+    if (clash) throw err(CONFLICT, "Si sovrappone a un altro appuntamento");
+    k.startAt = fs; k.minutes = min; k.endAt = fe; k.status = "BOOKED";
+    return Map.of("ok", true);
+  }
+
+  /** Trattamento eseguito: aggiunge il timbro (o consuma il gratis). */
+  @PostMapping("/admin/bookings/{id}/done") @Transactional
+  public Map<String, Boolean> done(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
+    admin(a);
+    Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
+    if (!k.status.equals("BOOKED")) throw err(CONFLICT, "Prenotazione già chiusa");
+    AppUser c = users.findById(k.userId).orElseThrow();
+    if (k.free) { c.stamps = 0; c.freeUsed++; } else c.stamps = Math.min(c.stamps + 1, Catalog.GOAL);
+    c.totalVisits++; k.status = "DONE";
+    return Map.of("ok", true);
+  }
+
+  @PostMapping("/admin/bookings/{id}/noshow") @Transactional
+  public Map<String, Boolean> noshow(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
+    admin(a);
+    Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
+    if (k.status.equals("BOOKED")) k.status = "NOSHOW";
+    return Map.of("ok", true);
+  }
+}

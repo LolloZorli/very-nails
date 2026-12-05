@@ -1,0 +1,164 @@
+import { useCallback, useEffect, useState } from 'react'
+
+const tk = () => localStorage.getItem('tk')
+async function api(path, { method = 'GET', body } = {}) {
+  const r = await fetch('/api' + path, {
+    method, body: body ? JSON.stringify(body) : undefined,
+    headers: { 'Content-Type': 'application/json', ...(tk() ? { Authorization: 'Bearer ' + tk() } : {}) },
+  })
+  const d = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(d.message || 'Errore, riprova')
+  return d
+}
+const eur = n => n + ' €'
+const dur = m => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ' ' + (m % 60) + ' min' : ''}` : `${m} min`)
+const when = s => new Date(s).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+const today = () => new Date().toLocaleDateString('sv')
+const STATUS = { PENDING: 'In attesa di conferma', BOOKED: 'Confermata', DONE: 'Completata', CANCELLED: 'Annullata', NOSHOW: 'Non presentata' }
+
+const Brand = () => <div className="brand"><h1>Very Nails</h1><span>by Veronica Montorselli</span></div>
+
+function Auth({ onDone }) {
+  const [reg, setReg] = useState(false), [f, setF] = useState({ name: '', phone: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const set = k => e => setF({ ...f, [k]: e.target.value })
+  const go = async () => {
+    setBusy(true); setErr('')
+    try { const d = await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: f }); onDone(d.token, d.user) }
+    catch (e) { setErr(e.message) }
+    setBusy(false)
+  }
+  return <main><Brand />
+    <h2>{reg ? 'Crea il tuo account' : 'Accedi'}</h2>
+    {reg && <input placeholder="Nome e cognome" value={f.name} onChange={set('name')} />}
+    <input placeholder="Telefono" inputMode="tel" value={f.phone} onChange={set('phone')} />
+    <input type="password" placeholder="Password" value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />
+    {err && <div className="err">{err}</div>}
+    <button style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{reg ? 'Registrati' : 'Entra'}</button>
+    <p className="mu" style={{ textAlign: 'center' }}>{reg ? 'Hai già un account?' : 'Prima volta qui?'}{' '}
+      <a href="#" style={{ color: 'var(--gold-d)' }} onClick={e => { e.preventDefault(); setReg(!reg); setErr('') }}>{reg ? 'Accedi' : 'Registrati'}</a></p>
+  </main>
+}
+
+function Book({ cat, user, done }) {
+  const [sid, setSid] = useState(null), [ex, setEx] = useState({}), [date, setDate] = useState(today()), [slots, setSlots] = useState([]), [slot, setSlot] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const svc = cat.services.find(s => s.id === sid)
+  let m = svc?.minutes || 0, p = svc?.price || 0
+  for (const x of cat.extras) { const q = ex[x.id] || 0; m += x.minutes * q; p += x.price * q }
+  if (svc) m = Math.min(m, svc.id.startsWith('ric') ? 120 : svc.id.startsWith('rit') ? 80 : 999)
+  const free = svc && user.stamps >= user.goal, total = free ? p - svc.price : p
+  const load = useCallback(() => { if (svc) api(`/slots?date=${date}&minutes=${m}`).then(setSlots).catch(() => setSlots([])) }, [sid, date, m])
+  useEffect(() => { setSlot(null); load() }, [load])
+  const go = async () => {
+    setBusy(true); setErr('')
+    try { await api('/bookings', { method: 'POST', body: { serviceId: sid, extras: ex, start: `${date}T${slot}` } }); done() }
+    catch (e) { setErr(e.message); setSlot(null); load() }
+    setBusy(false)
+  }
+  const bump = (x, d) => setEx({ ...ex, [x.id]: Math.max(0, Math.min(x.maxQty, (ex[x.id] || 0) + d)) })
+  return <main><Brand /><h2>Prenota</h2>
+    {free && <div className="sum">🎁 Hai completato la tessera: il tuo prossimo trattamento è <b>gratis</b>.</div>}
+    {['Ricostruzione', 'Ritocco mensile', 'Altri servizi'].map(g => <div key={g}>
+      <h3 style={{ margin: '14px 0 4px' }}>{g}</h3>
+      {cat.services.filter(s => s.group === g).map(s => <button key={s.id} className={'opt' + (sid === s.id ? ' on' : '')} onClick={() => setSid(s.id)}>
+        <span><b>{s.name}</b><br /><span className="mu">{[s.note, dur(s.minutes)].filter(Boolean).join(' · ')}</span></span><span className="price">{eur(s.price)}</span></button>)}
+    </div>)}
+    {svc && <>
+      <h3 style={{ margin: '18px 0 4px' }}>Aggiunte</h3>
+      {cat.extras.map(x => <div className="card row" key={x.id}>
+        <span><b>{x.name}</b><br /><span className="mu">{[x.note, x.price ? '+' + eur(x.price) : '', '+' + x.minutes + ' min'].filter(Boolean).join(' · ')}</span></span>
+        {x.maxQty === 1 ? <button className={ex[x.id] ? '' : 'o'} onClick={() => bump(x, ex[x.id] ? -1 : 1)}>{ex[x.id] ? 'Aggiunta' : 'Aggiungi'}</button>
+          : <span className="qty"><button className="o" onClick={() => bump(x, -1)}>−</button>{ex[x.id] || 0}<button className="o" onClick={() => bump(x, 1)}>+</button></span>}
+      </div>)}
+      <h3 style={{ margin: '18px 0 4px' }}>Quando</h3>
+      <input type="date" min={today()} value={date} onChange={e => setDate(e.target.value)} />
+      <div className="slots">{slots.length ? slots.map(s => <button key={s} className={slot === s ? 'on' : ''} onClick={() => setSlot(s)}>{s}</button>)
+        : <span className="mu">Nessun orario libero in questo giorno (sabato e domenica chiuso).</span>}</div>
+      <div className="sum"><div className="mu">Durata indicativa {dur(m)}</div><div className="t">{eur(total)}{free ? ' · servizio gratis' : ''}</div>
+        <div className="mu">Veronica riceve la richiesta e la conferma: se serve più tempo, ti avvisa e può cambiare l’orario.</div></div>
+      {err && <div className="err">{err}</div>}
+      <button style={{ width: '100%' }} disabled={!slot || busy} onClick={go}>Invia richiesta</button>
+    </>}
+  </main>
+}
+
+function Mine({ refresh }) {
+  const [list, setList] = useState(null)
+  const load = () => api('/bookings/mine').then(setList)
+  useEffect(() => { load() }, [])
+  const cancel = async id => { if (confirm('Annullare la prenotazione?')) { await api('/bookings/' + id, { method: 'DELETE' }); load(); refresh() } }
+  return <main><Brand /><h2>Le mie prenotazioni</h2>
+    {!list ? <p className="mu">Caricamento…</p> : !list.length ? <p className="mu">Non hai ancora prenotazioni.</p> :
+      list.map(b => <div className="card" key={b.id}>
+        <div className="row"><h3>{b.service}</h3><span className="badge">{STATUS[b.status]}</span></div>
+        <div>{when(b.start)}</div>{b.extras && <div className="mu">{b.extras}</div>}
+        <div className="price">{b.free ? 'Servizio gratis · ' : ''}{eur(b.price)}</div>
+        {(b.status === 'BOOKED' || b.status === 'PENDING') && <button className="o" style={{ marginTop: 8 }} onClick={() => cancel(b.id)}>Annulla</button>}
+      </div>)}
+  </main>
+}
+
+function Card({ user }) {
+  const full = user.stamps >= user.goal
+  return <main><Brand /><h2>Fidelity card</h2>
+    <div className="fid">
+      <div className="mu">{user.name}</div>
+      <div className="stamps">{Array.from({ length: user.goal }, (_, i) => <div key={i} className={'st' + (i < user.stamps ? ' on' : '')}>{i < user.stamps ? '✓' : ''}</div>)}
+        <div className={'st gift' + (full ? ' on' : '')}>🎁</div></div>
+      <h3>{full ? 'Il prossimo trattamento è gratis!' : `Ancora ${user.goal - user.stamps} per il trattamento gratis`}</h3>
+      <p className="mu">Ogni trattamento completato aggiunge un timbro. Dopo {user.goal} timbri, il successivo è in omaggio.</p>
+      <p className="mu">{user.totalVisits} visite · {user.freeUsed} gratis usati</p>
+    </div></main>
+}
+
+function Agenda() {
+  const [date, setDate] = useState(today()), [list, setList] = useState(null), [pend, setPend] = useState([]), [ed, setEd] = useState(null)
+  const load = () => { api('/admin/agenda?date=' + date).then(setList); api('/admin/pending').then(setPend) }
+  useEffect(() => { load() }, [date])
+  const call = async (id, a, body) => { try { await api(`/admin/bookings/${id}/${a}`, { method: 'POST', body: body || {} }); setEd(null) } catch (e) { alert(e.message) } load() }
+  const rej = id => confirm('Rifiutare / annullare?') && api('/bookings/' + id, { method: 'DELETE' }).then(load)
+  const Item = b => <div className="card" key={b.id}>
+    <div className="row"><h3>{b.start.slice(11, 16)}–{b.end.slice(11, 16)} · {b.customer}</h3><span className="badge">{STATUS[b.status]}</span></div>
+    <div className="mu">{new Date(b.start).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })} · {dur(b.minutes)}</div>
+    <div>{b.service}{b.extras ? ' + ' + b.extras : ''}</div>
+    <div className="mu"><a href={'tel:' + b.phone} style={{ color: 'inherit' }}>{b.phone}</a> · {b.free ? 'GRATIS (fidelity) + extra ' : ''}{eur(b.price)}</div>
+    {ed?.id === b.id ? <div style={{ marginTop: 8 }}>
+      <div className="row"><input type="date" value={ed.date} onChange={e => setEd({ ...ed, date: e.target.value })} /><input type="time" step="900" value={ed.time} onChange={e => setEd({ ...ed, time: e.target.value })} /></div>
+      <div className="row"><span className="mu">Durata (minuti)</span><input type="number" min="5" step="5" style={{ width: 100 }} value={ed.minutes} onChange={e => setEd({ ...ed, minutes: e.target.value })} /></div>
+      <div className="row" style={{ justifyContent: 'flex-start', marginTop: 6 }}>
+        <button onClick={() => call(b.id, 'confirm', { start: `${ed.date}T${ed.time}`, minutes: Number(ed.minutes) })}>Salva e conferma</button>
+        <button className="o" onClick={() => setEd(null)}>Chiudi</button></div>
+    </div> : (b.status === 'PENDING' || b.status === 'BOOKED') && <div className="row" style={{ marginTop: 8, justifyContent: 'flex-start', flexWrap: 'wrap' }}>
+      {b.status === 'PENDING' ? <button onClick={() => call(b.id, 'confirm')}>✓ Conferma</button> : <button onClick={() => call(b.id, 'done')}>✓ Fatto</button>}
+      <button className="o" onClick={() => setEd({ id: b.id, date: b.start.slice(0, 10), time: b.start.slice(11, 16), minutes: b.minutes })}>Modifica</button>
+      {b.status === 'BOOKED' && <button className="o" onClick={() => call(b.id, 'noshow')}>Non venuta</button>}
+      <button className="o" onClick={() => rej(b.id)}>{b.status === 'PENDING' ? 'Rifiuta' : 'Annulla'}</button></div>}
+  </div>
+  return <main><Brand />
+    {pend.length > 0 && <><h2>Da confermare ({pend.length})</h2>{pend.map(Item)}</>}
+    <h2>Agenda</h2>
+    <input type="date" value={date} onChange={e => setDate(e.target.value)} />
+    {!list ? <p className="mu">Caricamento…</p> : !list.filter(b => b.status !== 'PENDING').length ? <p className="mu">Nessun appuntamento confermato.</p> : list.filter(b => b.status !== 'PENDING').map(Item)}
+  </main>
+}
+
+export default function App() {
+  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book')
+  const refresh = useCallback(() => api('/me').then(setUser).catch(() => {}), [])
+  useEffect(() => {
+    api('/catalog').then(setCat).catch(() => setDown(true))
+    if (tk()) api('/me').then(setUser).catch(() => localStorage.removeItem('tk')).finally(() => setReady(true))
+  }, [])
+  if (down) return <div className="center">Il server si sta avviando.<br />Riprova tra qualche secondo.</div>
+  if (!ready || !cat) return <div className="center">Very Nails…</div>
+  if (!user) return <Auth onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} />
+  const admin = user.role === 'ADMIN'
+  const tabs = admin ? [['agenda', 'Agenda']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity']]
+  return <>
+    {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}
+    {tab === 'mine' && <Mine refresh={refresh} />}
+    {tab === 'card' && <Card user={user} />}
+    {tab === 'agenda' && <Agenda />}
+    <nav>{tabs.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => { refresh(); setTab(k) }}>{l}</button>)}
+      <button onClick={() => { localStorage.removeItem('tk'); setUser(null) }}>Esci</button></nav>
+  </>
+}

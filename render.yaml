@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: very-nails
+    runtime: docker
+    plan: free
+    autoDeploy: false   # il deploy parte dalla GitHub Action dopo i controlli
+    healthCheckPath: /api/catalog
+    envVars:
+      - key: DB_URL        # jdbc:postgresql://HOST/DBNAME?sslmode=require
+        sync: false
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: ADMIN_PHONE
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: APP_SECRET
+        generateValue: true

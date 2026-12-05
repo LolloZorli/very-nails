@@ -1,0 +1,56 @@
+package com.verynails;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Optional;
+
+/** Token firmato (HMAC) valido 90 giorni + controllo di accesso sulle API. */
+@Component
+public class Security implements HandlerInterceptor, WebMvcConfigurer {
+  private final SecretKeySpec key;
+  private final UserRepo users;
+
+  public Security(@Value("${app.secret}") String secret, UserRepo users) {
+    this.key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+    this.users = users;
+  }
+
+  private String sig(String p) {
+    try { Mac m = Mac.getInstance("HmacSHA256"); m.init(key); return HexFormat.of().formatHex(m.doFinal(p.getBytes(StandardCharsets.UTF_8))); }
+    catch (Exception e) { throw new IllegalStateException(e); }
+  }
+
+  public String token(long id) {
+    String p = id + "." + (System.currentTimeMillis() + 90L * 86400000);
+    return p + "." + sig(p);
+  }
+
+  @Override
+  public boolean preHandle(HttpServletRequest rq, HttpServletResponse rs, Object h) throws Exception {
+    try {
+      String[] p = Optional.ofNullable(rq.getHeader("Authorization")).orElse("").replace("Bearer ", "").split("\\.");
+      if (p.length == 3 && MessageDigest.isEqual(sig(p[0] + "." + p[1]).getBytes(), p[2].getBytes()) && Long.parseLong(p[1]) > System.currentTimeMillis()) {
+        var u = users.findById(Long.parseLong(p[0]));
+        if (u.isPresent()) { rq.setAttribute("user", u.get()); return true; }
+      }
+    } catch (NumberFormatException ignored) {}
+    rs.sendError(401, "Accesso scaduto, effettua di nuovo il login");
+    return false;
+  }
+
+  @Override
+  public void addInterceptors(InterceptorRegistry r) {
+    r.addInterceptor(this).addPathPatterns("/api/**").excludePathPatterns("/api/auth/**", "/api/catalog");
+  }
+}
