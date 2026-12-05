@@ -13,7 +13,7 @@ jobs:
         working-directory: frontend
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21, cache: maven }
-      - run: mvn -B -DskipTests package
+      - run: mvn -B verify
         working-directory: backend
   deploy:
     needs: build

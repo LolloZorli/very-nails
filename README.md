@@ -16,6 +16,9 @@ Spring serve anche il frontend: un solo servizio su Render.
 Backend: `cd backend && DB_URL=... DB_USER=... DB_PASSWORD=... ADMIN_PHONE=... ADMIN_PASSWORD=... mvn spring-boot:run`
 Frontend: `cd frontend && npm install && npm run dev` (apre http://localhost:5173)
 
+## Controlli automatici
+GitHub Actions esegue la build del frontend e `mvn verify` sul backend (inclusi i test) a ogni pull request e push su `main`. In locale: `cd frontend && npm ci && npm run build` e `cd backend && mvn verify`.
+
 ## Dove modificare
 - Le prenotazioni arrivano come **richieste**: Veronica le conferma (o cambia orario/durata) dalla sezione Agenda.
 - Prezzi, durate, orari (lun-ven: 9-13 e 14-18), soglia fidelity (5): `backend/src/main/java/com/verynails/Catalog.java`
