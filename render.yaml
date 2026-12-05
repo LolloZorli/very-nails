@@ -16,5 +16,29 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      - key: ADMIN_EMAIL
+        sync: false
       - key: APP_SECRET
         generateValue: true
+      - key: MAIL_HOST
+        sync: false
+      - key: MAIL_PORT
+        value: "587"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: STORE_NAME
+        value: Very Nails by Veronica Montorselli
+      - key: STORE_ADDRESS
+        sync: false
+      - key: STORE_PHONE
+        sync: false
+      - key: STORE_EMAIL
+        sync: false
+      - key: CANCELLATION_POLICY
+        sync: false
+      - key: PRIVACY_URL
+        sync: false

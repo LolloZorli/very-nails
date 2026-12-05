@@ -16,25 +16,32 @@ import static org.springframework.http.HttpStatus.*;
 
 @RestController @RequestMapping("/api")
 public class Api {
-  public record Reg(String name, String phone, String password) {}
+  public record Reg(String name, String phone, String email, String password) {}
   public record Login(String phone, String password) {}
+  public record PasswordChange(String currentPassword, String newPassword) {}
   public record Edit(String start, Integer minutes) {}
   public record Book(String serviceId, Map<String, Integer> extras, String start) {}
-  public record UserView(Long id, String name, String phone, String role, int stamps, int goal, int freeUsed, int totalVisits) {}
+  public record UserView(Long id, String name, String phone, String email, String role, int stamps, int goal, int freeUsed, int totalVisits) {}
   public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone) {}
 
   private static final ZoneId ROME = ZoneId.of("Europe/Rome");
-  private final UserRepo users; private final BookingRepo bookings; private final Security sec; private final JdbcTemplate jdbc;
+  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier;
+  @org.springframework.beans.factory.annotation.Value("${app.store.name}") private String storeName;
+  @org.springframework.beans.factory.annotation.Value("${app.store.address}") private String storeAddress;
+  @org.springframework.beans.factory.annotation.Value("${app.store.phone}") private String storePhone;
+  @org.springframework.beans.factory.annotation.Value("${app.store.email}") private String storeEmail;
+  @org.springframework.beans.factory.annotation.Value("${app.store.cancellation}") private String cancellationPolicy;
+  @org.springframework.beans.factory.annotation.Value("${app.store.privacy}") private String privacyUrl;
   private final BCryptPasswordEncoder enc = new BCryptPasswordEncoder();
 
-  public Api(UserRepo users, BookingRepo bookings, Security sec, JdbcTemplate jdbc) {
-    this.users = users; this.bookings = bookings; this.sec = sec; this.jdbc = jdbc;
+  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, Security sec, JdbcTemplate jdbc, Notifier notifier) {
+    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier;
   }
 
   private static ResponseStatusException err(HttpStatus s, String m) { return new ResponseStatusException(s, m); }
   private static String phone(String p) { return p == null ? "" : p.replaceAll("[^0-9+]", ""); }
   private static void admin(AppUser u) { if (!"ADMIN".equals(u.role)) throw err(FORBIDDEN, "Solo per il negozio"); }
-  private UserView view(AppUser u) { return new UserView(u.id, u.name, u.phone, u.role, u.stamps, Catalog.GOAL, u.freeUsed, u.totalVisits); }
+  private UserView view(AppUser u) { return new UserView(u.id, u.name, u.phone, u.email, u.role, u.stamps, Catalog.GOAL, u.freeUsed, u.totalVisits); }
 
   private BookingView view(Booking b) {
     AppUser c = users.findById(b.userId).orElse(null);
@@ -43,7 +50,7 @@ public class Api {
       String[] p = x.split(":"); Item i = Catalog.find(Catalog.EXTRAS, p[0]);
       return (i == null ? p[0] : i.name()) + (p[1].equals("1") ? "" : " ×" + p[1]);
     }).collect(Collectors.joining(", "));
-    return new BookingView(b.id, s == null ? b.serviceId : s.name(), ex, b.startAt.toString(), b.startAt.plusMinutes(b.minutes).toString(), b.minutes, b.price, b.free, b.status,
+    return new BookingView(b.id, s == null ? b.serviceId : s.name(), ex, b.startAt.atZone(ROME).toOffsetDateTime().toString(), b.startAt.plusMinutes(b.minutes).atZone(ROME).toOffsetDateTime().toString(), b.minutes, b.price, b.free, b.status,
       c == null ? "" : c.name, c == null ? "" : c.phone);
   }
 
@@ -51,10 +58,11 @@ public class Api {
   @PostMapping("/auth/register")
   public Map<String, Object> register(@RequestBody Reg r) {
     String ph = phone(r.phone());
-    if (r.name() == null || r.name().isBlank() || ph.length() < 6 || r.password() == null || r.password().length() < 6)
-      throw err(BAD_REQUEST, "Inserisci nome, telefono e una password di almeno 6 caratteri");
+    if (r.name() == null || r.name().isBlank() || ph.length() < 6 || r.password() == null || r.password().length() < 10 || r.email() == null || !r.email().matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"))
+      throw err(BAD_REQUEST, "Inserisci nome, telefono, un'email valida e una password di almeno 10 caratteri");
     if (users.findByPhone(ph).isPresent()) throw err(CONFLICT, "Questo numero è già registrato: accedi");
-    AppUser u = new AppUser(); u.name = r.name().trim(); u.phone = ph; u.passwordHash = enc.encode(r.password());
+    if (users.findByEmailIgnoreCase(r.email().trim()).isPresent()) throw err(CONFLICT, "Questa email è già registrata");
+    AppUser u = new AppUser(); u.name = r.name().trim(); u.phone = ph; u.email = r.email().trim().toLowerCase(); u.passwordHash = enc.encode(r.password());
     users.save(u);
     return Map.of("token", sec.token(u.id), "user", view(u));
   }
@@ -72,12 +80,32 @@ public class Api {
   @GetMapping("/me")
   public UserView me(@RequestAttribute("user") AppUser u) { return view(u); }
 
+  @PutMapping("/me/password")
+  public Map<String, Boolean> changePassword(@RequestAttribute("user") AppUser u, @RequestBody PasswordChange p) {
+    if (p.currentPassword() == null || !enc.matches(p.currentPassword(), u.passwordHash)) throw err(UNAUTHORIZED, "La password attuale non è corretta");
+    if (p.newPassword() == null || p.newPassword().length() < 10) throw err(BAD_REQUEST, "La nuova password deve avere almeno 10 caratteri");
+    u.passwordHash = enc.encode(p.newPassword()); users.save(u); return Map.of("ok", true);
+  }
+
+  @PutMapping("/me/email")
+  public UserView changeEmail(@RequestAttribute("user") AppUser u, @RequestBody Map<String, String> body) {
+    String email = body.getOrDefault("email", "").trim().toLowerCase();
+    if (!email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) throw err(BAD_REQUEST, "Inserisci un indirizzo email valido");
+    if (users.findByEmailIgnoreCase(email).filter(other -> !other.id.equals(u.id)).isPresent()) throw err(CONFLICT, "Questa email è già associata a un account");
+    u.email = email; return view(users.save(u));
+  }
+
+  @GetMapping("/store")
+  public Map<String, String> store() {
+    return Map.of("name", storeName, "address", storeAddress, "phone", storePhone, "email", storeEmail, "cancellation", cancellationPolicy, "privacy", privacyUrl);
+  }
+
   // ---------- prenotazioni ----------
   private static boolean active(Booking b) { return b.status.equals("BOOKED") || b.status.equals("PENDING"); }
 
   private List<String> freeSlots(LocalDate d, int minutes) {
     List<String> out = new ArrayList<>();
-    if (d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY || minutes <= 0) return out;
+    if (d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY || minutes <= 0 || closedDates.existsById(d)) return out;
     var busy = bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream()
       .filter(Api::active).toList();
     LocalDateTime now = LocalDateTime.now(ROME);
@@ -116,7 +144,9 @@ public class Api {
     if (free) price -= s.price();
     Booking k = new Booking();
     k.userId = u.id; k.serviceId = s.id(); k.extras = ex.toString(); k.startAt = start; k.minutes = min; k.endAt = start.plusMinutes(Catalog.blocked(min)); k.price = price; k.free = free;
-    return view(bookings.save(k));
+    Booking saved = bookings.save(k);
+    notifier.booking(u.email, u.name, s.name() + " · " + start.atZone(ROME).toOffsetDateTime() + " · " + price + " €");
+    return view(saved);
   }
 
   @GetMapping("/bookings/mine")
@@ -130,6 +160,7 @@ public class Api {
     if (!k.userId.equals(u.id) && !"ADMIN".equals(u.role)) throw err(FORBIDDEN, "Non consentito");
     if (!active(k)) throw err(CONFLICT, "Prenotazione già chiusa");
     k.status = "CANCELLED";
+    users.findById(k.userId).ifPresent(c -> notifier.update(c.email, c.name, "Prenotazione annullata", k.serviceId + " · " + k.startAt.atZone(ROME).toOffsetDateTime()));
     return Map.of("ok", true);
   }
 
@@ -144,6 +175,22 @@ public class Api {
   public List<BookingView> pending(@RequestAttribute("user") AppUser a) {
     admin(a);
     return bookings.findByStatusOrderByStartAt("PENDING").stream().map(this::view).toList();
+  }
+
+  @GetMapping("/admin/closures")
+  public List<Map<String, String>> closures(@RequestAttribute("user") AppUser a) {
+    admin(a); return closedDates.findAll().stream().sorted(Comparator.comparing(c -> c.date)).map(c -> Map.of("date", c.date.toString(), "note", c.note)).toList();
+  }
+
+  @PutMapping("/admin/closures/{date}")
+  public Map<String, Boolean> closeDate(@RequestAttribute("user") AppUser a, @PathVariable String date, @RequestBody(required = false) Map<String, String> body) {
+    admin(a); LocalDate d = LocalDate.parse(date); ClosedDate c = new ClosedDate(); c.date = d;
+    c.note = body == null || body.getOrDefault("note", "").isBlank() ? "Chiusura" : body.get("note").trim(); closedDates.save(c); return Map.of("ok", true);
+  }
+
+  @DeleteMapping("/admin/closures/{date}")
+  public Map<String, Boolean> reopenDate(@RequestAttribute("user") AppUser a, @PathVariable String date) {
+    admin(a); closedDates.deleteById(LocalDate.parse(date)); return Map.of("ok", true);
   }
 
   /** Conferma una richiesta (o sposta/ridimensiona una prenotazione): orario e durata si possono cambiare. */
@@ -163,6 +210,8 @@ public class Api {
       .anyMatch(b -> !b.id.equals(k.id) && active(b) && b.startAt.isBefore(fe) && b.endAt.isAfter(fs));
     if (clash) throw err(CONFLICT, "Si sovrappone a un altro appuntamento");
     k.startAt = fs; k.minutes = min; k.endAt = fe; k.status = "BOOKED";
+    final int fmin = min;
+    users.findById(k.userId).ifPresent(c -> notifier.update(c.email, c.name, "Prenotazione confermata", k.serviceId + " · " + fs.atZone(ROME).toOffsetDateTime() + " · " + fmin + " min"));
     return Map.of("ok", true);
   }
 

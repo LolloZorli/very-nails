@@ -16,10 +16,10 @@ const when = s => new Date(s).toLocaleString('it-IT', { weekday: 'long', day: 'n
 const today = () => new Date().toLocaleDateString('sv')
 const STATUS = { PENDING: 'In attesa di conferma', BOOKED: 'Confermata', DONE: 'Completata', CANCELLED: 'Annullata', NOSHOW: 'Non presentata' }
 
-const Brand = () => <div className="brand"><h1>Very Nails</h1><span>by Veronica Montorselli</span></div>
+const Brand = () => <div className="brand"><img src="/verynails-logo.jpeg" alt="Very Nails" /><span>by Veronica Montorselli</span></div>
 
 function Auth({ onDone }) {
-  const [reg, setReg] = useState(false), [f, setF] = useState({ name: '', phone: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const [reg, setReg] = useState(false), [f, setF] = useState({ name: '', phone: '', email: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
   const go = async () => {
     setBusy(true); setErr('')
@@ -31,7 +31,8 @@ function Auth({ onDone }) {
     <h2>{reg ? 'Crea il tuo account' : 'Accedi'}</h2>
     {reg && <input placeholder="Nome e cognome" value={f.name} onChange={set('name')} />}
     <input placeholder="Telefono" inputMode="tel" value={f.phone} onChange={set('phone')} />
-    <input type="password" placeholder="Password" value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />
+    {reg && <input type="email" placeholder="Email per gli aggiornamenti" value={f.email} onChange={set('email')} />}
+    <input type="password" placeholder={reg ? 'Password (almeno 10 caratteri)' : 'Password'} value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />
     {err && <div className="err">{err}</div>}
     <button style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{reg ? 'Registrati' : 'Entra'}</button>
     <p className="mu" style={{ textAlign: 'center' }}>{reg ? 'Hai già un account?' : 'Prima volta qui?'}{' '}
@@ -110,12 +111,31 @@ function Card({ user }) {
     </div></main>
 }
 
+function Account({ user, refresh }) {
+  const [email, setEmail] = useState(user.email || ''), [oldPw, setOldPw] = useState(''), [newPw, setNewPw] = useState(''), [msg, setMsg] = useState('')
+  const saveEmail = async () => { try { await api('/me/email', { method: 'PUT', body: { email } }); await refresh(); setMsg('Email aggiornata.') } catch (e) { setMsg(e.message) } }
+  const savePassword = async () => { try { await api('/me/password', { method: 'PUT', body: { currentPassword: oldPw, newPassword: newPw } }); setOldPw(''); setNewPw(''); setMsg('Password aggiornata.') } catch (e) { setMsg(e.message) } }
+  return <main><Brand /><h2>Account</h2><div className="card"><b>{user.name}</b><div className="mu">{user.phone}</div>
+    <label>Email per le comunicazioni</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} /><button className="o" onClick={saveEmail}>Aggiorna email</button>
+    <h3 style={{ marginTop: 18 }}>Cambia password</h3><input type="password" placeholder="Password attuale" value={oldPw} onChange={e => setOldPw(e.target.value)} />
+    <input type="password" placeholder="Nuova password (almeno 10 caratteri)" value={newPw} onChange={e => setNewPw(e.target.value)} /><button onClick={savePassword}>Aggiorna password</button>
+    {msg && <p className="mu">{msg}</p>}</div></main>
+}
+
+function StoreInfo({ info }) {
+  if (!info) return null
+  return <section className="storeinfo"><b>{info.name}</b>{info.address && <div>{info.address}</div>}{info.phone && <div><a href={'tel:' + info.phone}>{info.phone}</a></div>}{info.email && <div><a href={'mailto:' + info.email}>{info.email}</a></div>}
+    <div>{info.cancellation}</div>{info.privacy && <a href={info.privacy} target="_blank" rel="noreferrer">Informativa privacy</a>}</section>
+}
+
 function Agenda() {
-  const [date, setDate] = useState(today()), [list, setList] = useState(null), [pend, setPend] = useState([]), [ed, setEd] = useState(null)
-  const load = () => { api('/admin/agenda?date=' + date).then(setList); api('/admin/pending').then(setPend) }
+  const [date, setDate] = useState(today()), [list, setList] = useState(null), [pend, setPend] = useState([]), [ed, setEd] = useState(null), [closures, setClosures] = useState([])
+  const load = () => { api('/admin/agenda?date=' + date).then(setList); api('/admin/pending').then(setPend); api('/admin/closures').then(setClosures) }
   useEffect(() => { load() }, [date])
   const call = async (id, a, body) => { try { await api(`/admin/bookings/${id}/${a}`, { method: 'POST', body: body || {} }); setEd(null) } catch (e) { alert(e.message) } load() }
   const rej = id => confirm('Rifiutare / annullare?') && api('/bookings/' + id, { method: 'DELETE' }).then(load)
+  const isClosed = closures.some(c => c.date === date)
+  const toggleClosure = async () => { try { if (isClosed) await api('/admin/closures/' + date, { method: 'DELETE' }); else await api('/admin/closures/' + date, { method: 'PUT', body: { note: prompt('Motivo della chiusura (facoltativo)') || 'Chiusura' } }); load() } catch (e) { alert(e.message) } }
   const Item = b => <div className="card" key={b.id}>
     <div className="row"><h3>{b.start.slice(11, 16)}–{b.end.slice(11, 16)} · {b.customer}</h3><span className="badge">{STATUS[b.status]}</span></div>
     <div className="mu">{new Date(b.start).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })} · {dur(b.minutes)}</div>
@@ -137,27 +157,32 @@ function Agenda() {
     {pend.length > 0 && <><h2>Da confermare ({pend.length})</h2>{pend.map(Item)}</>}
     <h2>Agenda</h2>
     <input type="date" value={date} onChange={e => setDate(e.target.value)} />
+    <button className="o" onClick={toggleClosure}>{isClosed ? 'Riapri questa giornata' : 'Segna come giornata di chiusura'}</button>
+    {isClosed && <div className="sum">Giornata chiusa · {closures.find(c => c.date === date)?.note}</div>}
     {!list ? <p className="mu">Caricamento…</p> : !list.filter(b => b.status !== 'PENDING').length ? <p className="mu">Nessun appuntamento confermato.</p> : list.filter(b => b.status !== 'PENDING').map(Item)}
   </main>
 }
 
 export default function App() {
-  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book')
+  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [store, setStore] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book')
   const refresh = useCallback(() => api('/me').then(setUser).catch(() => {}), [])
   useEffect(() => {
     api('/catalog').then(setCat).catch(() => setDown(true))
+    api('/store').then(setStore).catch(() => {})
     if (tk()) api('/me').then(setUser).catch(() => localStorage.removeItem('tk')).finally(() => setReady(true))
   }, [])
   if (down) return <div className="center">Il server si sta avviando.<br />Riprova tra qualche secondo.</div>
   if (!ready || !cat) return <div className="center">Very Nails…</div>
-  if (!user) return <Auth onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} />
+  if (!user) return <><Auth onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
   const admin = user.role === 'ADMIN'
-  const tabs = admin ? [['agenda', 'Agenda']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity']]
+  const tabs = admin ? [['agenda', 'Agenda']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
   return <>
     {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}
     {tab === 'mine' && <Mine refresh={refresh} />}
     {tab === 'card' && <Card user={user} />}
     {tab === 'agenda' && <Agenda />}
+    {tab === 'account' && <Account user={user} refresh={refresh} />}
+    <StoreInfo info={store} />
     <nav>{tabs.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => { refresh(); setTab(k) }}>{l}</button>)}
       <button onClick={() => { localStorage.removeItem('tk'); setUser(null) }}>Esci</button></nav>
   </>

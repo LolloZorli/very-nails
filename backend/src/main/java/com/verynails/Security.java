@@ -22,6 +22,7 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
   private final UserRepo users;
 
   public Security(@Value("${app.secret}") String secret, UserRepo users) {
+    if (secret == null || secret.length() < 32) throw new IllegalStateException("APP_SECRET deve contenere almeno 32 caratteri casuali");
     this.key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
     this.users = users;
   }

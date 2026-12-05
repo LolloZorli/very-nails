@@ -5,4 +5,5 @@ import java.util.Optional;
 
 public interface UserRepo extends JpaRepository<AppUser, Long> {
   Optional<AppUser> findByPhone(String phone);
+  Optional<AppUser> findByEmailIgnoreCase(String email);
 }
