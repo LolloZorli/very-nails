@@ -18,6 +18,8 @@ import static org.springframework.http.HttpStatus.*;
 public class Api {
   public record Reg(String name, String phone, String email, String password) {}
   public record Login(String phone, String password) {}
+  public record PasswordForgot(String email) {}
+  public record PasswordReset(String token, String password) {}
   public record PasswordChange(String currentPassword, String newPassword) {}
   public record Edit(String start, Integer minutes) {}
   public record Book(String serviceId, Map<String, Integer> extras, String start) {}
@@ -25,17 +27,19 @@ public class Api {
   public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone) {}
 
   private static final ZoneId ROME = ZoneId.of("Europe/Rome");
-  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier;
+  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final PasswordResetTokenRepo resetTokens; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier;
   @org.springframework.beans.factory.annotation.Value("${app.store.name}") private String storeName;
   @org.springframework.beans.factory.annotation.Value("${app.store.address}") private String storeAddress;
   @org.springframework.beans.factory.annotation.Value("${app.store.phone}") private String storePhone;
   @org.springframework.beans.factory.annotation.Value("${app.store.email}") private String storeEmail;
   @org.springframework.beans.factory.annotation.Value("${app.store.cancellation}") private String cancellationPolicy;
   @org.springframework.beans.factory.annotation.Value("${app.store.privacy}") private String privacyUrl;
+  @org.springframework.beans.factory.annotation.Value("${app.frontend.url}") private String frontendUrl;
   private final BCryptPasswordEncoder enc = new BCryptPasswordEncoder();
+  private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
 
-  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, Security sec, JdbcTemplate jdbc, Notifier notifier) {
-    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier;
+  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, PasswordResetTokenRepo resetTokens, Security sec, JdbcTemplate jdbc, Notifier notifier) {
+    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.resetTokens = resetTokens; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier;
   }
 
   private static ResponseStatusException err(HttpStatus s, String m) { return new ResponseStatusException(s, m); }
@@ -74,6 +78,41 @@ public class Api {
     return Map.of("token", sec.token(u.id), "user", view(u));
   }
 
+  @PostMapping("/auth/password/forgot") @Transactional
+  public Map<String, Boolean> forgotPassword(@RequestBody PasswordForgot request) {
+    String email = request == null || request.email() == null ? "" : request.email().trim().toLowerCase();
+    LocalDateTime now = LocalDateTime.now(ROME);
+    resetTokens.deleteByExpiresAtBefore(now);
+    users.findByEmailIgnoreCase(email).ifPresent(u -> {
+      resetTokens.deleteByUserId(u.id);
+      byte[] raw = new byte[32]; RANDOM.nextBytes(raw);
+      String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+      PasswordResetToken saved = new PasswordResetToken(); saved.tokenHash = tokenHash(token); saved.userId = u.id; saved.expiresAt = now.plusMinutes(30);
+      resetTokens.save(saved);
+      notifier.passwordReset(u.email, u.name, frontendUrl + "/?reset=" + token);
+    });
+    // Same response whether or not an account exists, to avoid email enumeration.
+    return Map.of("ok", true);
+  }
+
+  @PostMapping("/auth/password/reset") @Transactional
+  public Map<String, Boolean> resetPassword(@RequestBody PasswordReset request) {
+    if (request == null || request.password() == null || request.password().length() < 10)
+      throw err(BAD_REQUEST, "La password deve avere almeno 10 caratteri");
+    if (request.token() == null || request.token().isBlank()) throw err(BAD_REQUEST, "Link di recupero non valido o scaduto");
+    PasswordResetToken token = resetTokens.findByTokenHashAndExpiresAtAfter(tokenHash(request.token()), LocalDateTime.now(ROME))
+      .orElseThrow(() -> err(BAD_REQUEST, "Link di recupero non valido o scaduto"));
+    AppUser user = users.findById(token.userId).orElseThrow(() -> err(BAD_REQUEST, "Link di recupero non valido o scaduto"));
+    user.passwordHash = enc.encode(request.password()); users.save(user);
+    resetTokens.deleteByUserId(user.id);
+    return Map.of("ok", true);
+  }
+
+  private static String tokenHash(String token) {
+    try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8))); }
+    catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+  }
+
   @GetMapping("/catalog")
   public Map<String, Object> catalog() { return Map.of("services", Catalog.SERVICES, "extras", Catalog.EXTRAS, "goal", Catalog.GOAL); }
 
@@ -104,9 +143,14 @@ public class Api {
   private static boolean active(Booking b) { return b.status.equals("BOOKED") || b.status.equals("PENDING"); }
 
   private List<String> freeSlots(LocalDate d, int minutes) {
+    return freeSlots(d, minutes, null);
+  }
+
+  private List<String> freeSlots(LocalDate d, int minutes, Long ignoreBookingId) {
     List<String> out = new ArrayList<>();
     if (d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY || minutes <= 0 || closedDates.existsById(d)) return out;
     var busy = bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream()
+      .filter(b -> !Objects.equals(b.id, ignoreBookingId))
       .filter(Api::active).toList();
     LocalDateTime now = LocalDateTime.now(ROME);
     for (int m = Catalog.OPEN; m <= Catalog.LAST_START; m += Catalog.STEP) {
@@ -131,6 +175,8 @@ public class Api {
     StringBuilder ex = new StringBuilder();
     if (b.extras() != null) for (var e : b.extras().entrySet()) {
       Item x = Catalog.find(Catalog.EXTRAS, e.getKey());
+      if (x != null && x.price() == 0 && e.getValue() != null && e.getValue() > 0 && x.note().toLowerCase().contains("prezzo da definire"))
+        throw err(BAD_REQUEST, "Questo extra non è prenotabile online finché non viene definito il prezzo");
       int q = (x == null || e.getValue() == null) ? 0 : Math.min(e.getValue(), x.maxQty());
       if (q <= 0) continue;
       min += x.minutes() * q; price += x.price() * q; ex.append(x.id()).append(':').append(q).append(',');
@@ -204,11 +250,14 @@ public class Api {
     try {
       if (e != null && e.start() != null && !e.start().isBlank()) start = LocalDateTime.parse(e.start());
     } catch (Exception ex) { throw err(BAD_REQUEST, "Data non valida"); }
-    if (e != null && e.minutes() != null && e.minutes() >= 5 && e.minutes() <= 480) min = e.minutes();
-    final LocalDateTime fs = start, fe = start.plusMinutes(Catalog.blocked(min));
-    boolean clash = bookings.findByStartAtBetweenOrderByStartAt(fs.toLocalDate().atStartOfDay(), fs.toLocalDate().plusDays(1).atStartOfDay()).stream()
-      .anyMatch(b -> !b.id.equals(k.id) && active(b) && b.startAt.isBefore(fe) && b.endAt.isAfter(fs));
-    if (clash) throw err(CONFLICT, "Si sovrappone a un altro appuntamento");
+    if (e != null && e.minutes() != null) {
+      if (e.minutes() < 5 || e.minutes() > 480) throw err(BAD_REQUEST, "La durata deve essere tra 5 e 480 minuti");
+      min = e.minutes();
+    }
+    final LocalDateTime fs = start;
+    if (!freeSlots(fs.toLocalDate(), min, k.id).contains(fs.toLocalTime().toString()))
+      throw err(CONFLICT, "Orario non disponibile: verifica orari di apertura, chiusure e sovrapposizioni");
+    final LocalDateTime fe = start.plusMinutes(Catalog.blocked(min));
     k.startAt = fs; k.minutes = min; k.endAt = fe; k.status = "BOOKED";
     final int fmin = min;
     users.findById(k.userId).ifPresent(c -> notifier.update(c.email, c.name, "Prenotazione confermata", k.serviceId + " · " + fs.atZone(ROME).toOffsetDateTime() + " · " + fmin + " min"));

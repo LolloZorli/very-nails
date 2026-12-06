@@ -45,6 +45,8 @@ services:
         sync: false
       - key: PRIVACY_URL
         sync: false
+      - key: FRONTEND_URL
+        value: https://very-nails-fe.onrender.com
 
   - type: web
     name: very-nails-fe

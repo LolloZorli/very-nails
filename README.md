@@ -12,7 +12,7 @@ Frontend React/Nginx e backend Spring Boot sono due immagini e due servizi Rende
 3. Dopo la creazione, copia il Deploy Hook di ciascun servizio. Salvali in GitHub → *Settings → Secrets and variables → Actions* come `RENDER_BE_DEPLOY_HOOK` e `RENDER_FE_DEPLOY_HOOK`.
 4. Attendi che il workflow GitHub Actions termini. Veronica accede dall'URL del servizio frontend con `ADMIN_PHONE`/`ADMIN_PASSWORD`; le clienti si registrano dall'app.
 
-Al primo avvio, Flyway crea lo schema Neon. Se il database contiene già le tabelle create dalle versioni precedenti dell'app, Flyway le adotta al livello baseline 1 e applica la migrazione successiva per email e giorni di chiusura. Hibernate controlla lo schema senza modificarlo (`ddl-auto=validate`). Non cancellare `flyway_schema_history`.
+Al primo avvio, Flyway crea lo schema Neon. Se il database contiene già le tabelle create dalle versioni precedenti dell'app, Flyway le adotta al livello baseline 1 e applica le migrazioni successive per email, chiusure e recupero password. Hibernate controlla lo schema senza modificarlo (`ddl-auto=validate`). Non cancellare `flyway_schema_history`.
 
 ## Provarla sul computer
 Backend: `cd backend && DB_URL=... DB_USER=... DB_PASSWORD=... ADMIN_PHONE=... ADMIN_PASSWORD=... APP_SECRET="inserisci-un-segreto-casuale-di-almeno-32-caratteri" mvn spring-boot:run`
@@ -28,8 +28,9 @@ In locale: `cd frontend && npm ci && npm run build` e `cd backend && mvn verify`
 ## Dove modificare
 - Le prenotazioni arrivano come **richieste**: Veronica le conferma (o cambia orario/durata) dalla sezione Agenda.
 - Le clienti inseriscono l'email per ricevere richiesta ricevuta, conferma e annullamento. Per attivare l'invio configura `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` e `MAIL_FROM`; `ADMIN_EMAIL` riceve le nuove richieste. Senza SMTP, l'app continua a funzionare ma non invia email.
+- Il recupero password invia un link monouso valido 30 minuti. Funziona solo dopo aver configurato SMTP e l'URL frontend `FRONTEND_URL`.
 - Dati mostrati alle clienti e regola di cancellazione: `STORE_NAME`, `STORE_ADDRESS`, `STORE_PHONE`, `STORE_EMAIL`, `CANCELLATION_POLICY` e `PRIVACY_URL`. Inserisci l'URL della tua informativa privacy prima di pubblicare l'app.
 - Veronica può chiudere una giornata dalla sezione Agenda; le date chiuse non mostrano orari prenotabili. Gli orari settimanali e il listino restano definiti in `backend/src/main/java/com/verynails/Catalog.java`.
-- Le password nuove devono avere almeno 10 caratteri. Dalla scheda Account si possono cambiare email e password; il recupero password automatico richiede ancora un flusso di verifica email.
+- Le password nuove devono avere almeno 10 caratteri. Dalla scheda Account si possono cambiare email e password. Per recuperare la password serve accesso alla casella email associata all’account.
 - Prezzi, durate, orari (lun-ven: 9-13 e 14-18), soglia fidelity (5): `backend/src/main/java/com/verynails/Catalog.java`
 - Colori: `frontend/src/style.css` (variabili in cima)

@@ -19,24 +19,48 @@ const STATUS = { PENDING: 'In attesa di conferma', BOOKED: 'Confermata', DONE: '
 const Brand = () => <div className="brand"><img src="/verynails-logo.jpeg" alt="Very Nails" /><span>by Veronica Montorselli</span></div>
 
 function Auth({ onDone }) {
-  const [reg, setReg] = useState(false), [f, setF] = useState({ name: '', phone: '', email: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const [reg, setReg] = useState(false), [forgot, setForgot] = useState(false), [f, setF] = useState({ name: '', phone: '', email: '', password: '' }), [err, setErr] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
   const go = async () => {
-    setBusy(true); setErr('')
-    try { const d = await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: f }); onDone(d.token, d.user) }
+    setBusy(true); setErr(''); setNotice('')
+    try {
+      if (forgot) { await api('/auth/password/forgot', { method: 'POST', body: { email: f.email } }); setNotice('Se l’indirizzo è associato a un account, riceverai un link per reimpostare la password.'); }
+      else { const d = await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: f }); onDone(d.token, d.user) }
+    }
     catch (e) { setErr(e.message) }
     setBusy(false)
   }
   return <main><Brand />
-    <h2>{reg ? 'Crea il tuo account' : 'Accedi'}</h2>
+    <h2>{forgot ? 'Recupera la password' : reg ? 'Crea il tuo account' : 'Accedi'}</h2>
     {reg && <input placeholder="Nome e cognome" value={f.name} onChange={set('name')} />}
-    <input placeholder="Telefono" inputMode="tel" value={f.phone} onChange={set('phone')} />
-    {reg && <input type="email" placeholder="Email per gli aggiornamenti" value={f.email} onChange={set('email')} />}
-    <input type="password" placeholder={reg ? 'Password (almeno 10 caratteri)' : 'Password'} value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />
+    {!forgot && <input placeholder="Telefono" inputMode="tel" value={f.phone} onChange={set('phone')} />}
+    {(reg || forgot) && <input type="email" placeholder={reg ? 'Email per gli aggiornamenti' : 'La tua email'} value={f.email} onChange={set('email')} onKeyDown={e => e.key === 'Enter' && go()} />}
+    {!forgot && <input type="password" placeholder={reg ? 'Password (almeno 10 caratteri)' : 'Password'} value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />}
     {err && <div className="err">{err}</div>}
-    <button style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{reg ? 'Registrati' : 'Entra'}</button>
-    <p className="mu" style={{ textAlign: 'center' }}>{reg ? 'Hai già un account?' : 'Prima volta qui?'}{' '}
-      <a href="#" style={{ color: 'var(--gold-d)' }} onClick={e => { e.preventDefault(); setReg(!reg); setErr('') }}>{reg ? 'Accedi' : 'Registrati'}</a></p>
+    {notice && <p className="mu">{notice}</p>}
+    <button style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{forgot ? 'Invia link di recupero' : reg ? 'Registrati' : 'Entra'}</button>
+    {!reg && !forgot && <p className="mu" style={{ textAlign: 'center' }}><a href="#" onClick={e => { e.preventDefault(); setForgot(true); setErr(''); setNotice('') }}>Password dimenticata?</a></p>}
+    <p className="mu" style={{ textAlign: 'center' }}>
+      {forgot ? 'Ti ricordi la password?' : reg ? 'Hai già un account?' : 'Prima volta qui?'}{' '}
+      <a href="#" onClick={e => { e.preventDefault(); setForgot(false); setReg(forgot ? false : !reg); setErr(''); setNotice('') }}>{forgot || reg ? 'Accedi' : 'Registrati'}</a>
+    </p>
+  </main>
+}
+
+function PasswordReset({ token, onDone }) {
+  const [password, setPassword] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [complete, setComplete] = useState(false)
+  const submit = async () => {
+    setBusy(true); setError('')
+    try { await api('/auth/password/reset', { method: 'POST', body: { token, password } }); setComplete(true) }
+    catch (e) { setError(e.message) }
+    setBusy(false)
+  }
+  if (complete) return <main><Brand /><h2>Password aggiornata</h2><p className="mu">Ora puoi accedere con la nuova password.</p><button style={{ width: '100%' }} onClick={onDone}>Vai all’accesso</button></main>
+  return <main><Brand /><h2>Imposta una nuova password</h2>
+    <input type="password" autoComplete="new-password" placeholder="Nuova password (almeno 10 caratteri)" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && submit()} />
+    {error && <div className="err">{error}</div>}
+    <button style={{ width: '100%' }} disabled={busy} onClick={submit}>Salva la nuova password</button>
+    <p className="mu" style={{ textAlign: 'center', marginTop: 12 }}><a href={window.location.pathname}>Torna all’accesso</a></p>
   </main>
 }
 
@@ -67,7 +91,7 @@ function Book({ cat, user, done }) {
       <h3 style={{ margin: '18px 0 4px' }}>Aggiunte</h3>
       {cat.extras.map(x => <div className="card row" key={x.id}>
         <span><b>{x.name}</b><br /><span className="mu">{[x.note, x.price ? '+' + eur(x.price) : '', '+' + x.minutes + ' min'].filter(Boolean).join(' · ')}</span></span>
-        {x.maxQty === 1 ? <button className={ex[x.id] ? '' : 'o'} onClick={() => bump(x, ex[x.id] ? -1 : 1)}>{ex[x.id] ? 'Aggiunta' : 'Aggiungi'}</button>
+        {x.price === 0 && x.note?.toLowerCase().includes('prezzo da definire') ? <span className="mu">Non prenotabile online</span> : x.maxQty === 1 ? <button className={ex[x.id] ? '' : 'o'} onClick={() => bump(x, ex[x.id] ? -1 : 1)}>{ex[x.id] ? 'Aggiunta' : 'Aggiungi'}</button>
           : <span className="qty"><button className="o" onClick={() => bump(x, -1)}>−</button>{ex[x.id] || 0}<button className="o" onClick={() => bump(x, 1)}>+</button></span>}
       </div>)}
       <h3 style={{ margin: '18px 0 4px' }}>Quando</h3>
@@ -142,7 +166,7 @@ function Agenda() {
     <div>{b.service}{b.extras ? ' + ' + b.extras : ''}</div>
     <div className="mu"><a href={'tel:' + b.phone} style={{ color: 'inherit' }}>{b.phone}</a> · {b.free ? 'GRATIS (fidelity) + extra ' : ''}{eur(b.price)}</div>
     {ed?.id === b.id ? <div style={{ marginTop: 8 }}>
-      <div className="row"><input type="date" value={ed.date} onChange={e => setEd({ ...ed, date: e.target.value })} /><input type="time" step="900" value={ed.time} onChange={e => setEd({ ...ed, time: e.target.value })} /></div>
+      <div className="row"><input type="date" value={ed.date} onChange={e => setEd({ ...ed, date: e.target.value })} /><input type="time" step="1800" value={ed.time} onChange={e => setEd({ ...ed, time: e.target.value })} /></div>
       <div className="row"><span className="mu">Durata (minuti)</span><input type="number" min="5" step="5" style={{ width: 100 }} value={ed.minutes} onChange={e => setEd({ ...ed, minutes: e.target.value })} /></div>
       <div className="row" style={{ justifyContent: 'flex-start', marginTop: 6 }}>
         <button onClick={() => call(b.id, 'confirm', { start: `${ed.date}T${ed.time}`, minutes: Number(ed.minutes) })}>Salva e conferma</button>
@@ -164,7 +188,7 @@ function Agenda() {
 }
 
 export default function App() {
-  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [store, setStore] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book')
+  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [store, setStore] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book'), [resetToken, setResetToken] = useState(() => new URLSearchParams(window.location.search).get('reset'))
   const refresh = useCallback(() => api('/me').then(setUser).catch(() => {}), [])
   useEffect(() => {
     api('/catalog').then(setCat).catch(() => setDown(true))
@@ -173,6 +197,7 @@ export default function App() {
   }, [])
   if (down) return <div className="center">Il server si sta avviando.<br />Riprova tra qualche secondo.</div>
   if (!ready || !cat) return <div className="center">Very Nails…</div>
+  if (resetToken) return <><PasswordReset token={resetToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setResetToken(null) }} /><StoreInfo info={store} /></>
   if (!user) return <><Auth onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
   const admin = user.role === 'ADMIN'
   const tabs = admin ? [['agenda', 'Agenda']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]

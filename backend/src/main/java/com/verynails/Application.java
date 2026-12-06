@@ -13,12 +13,19 @@ public class Application {
   /** Crea/aggiorna l'account di Veronica (ADMIN) dalle variabili ADMIN_PHONE e ADMIN_PASSWORD. */
   @Bean CommandLineRunner admin(UserRepo users) {
     return x -> {
-      String ph = System.getenv("ADMIN_PHONE"), pw = System.getenv("ADMIN_PASSWORD");
+      String ph = System.getenv("ADMIN_PHONE"), pw = System.getenv("ADMIN_PASSWORD"), email = System.getenv("ADMIN_EMAIL");
       if (ph == null || pw == null) return;
       String p = ph.replaceAll("[^0-9+]", "");
       AppUser u = users.findByPhone(p).orElseGet(AppUser::new);
       if (u.name == null) u.name = "Veronica";
       u.phone = p; u.role = "ADMIN"; u.passwordHash = new BCryptPasswordEncoder().encode(pw);
+      if (email != null && !email.isBlank()) {
+        String normalized = email.trim().toLowerCase();
+        users.findByEmailIgnoreCase(normalized).filter(other -> !other.id.equals(u.id)).ifPresent(other -> {
+          throw new IllegalStateException("ADMIN_EMAIL è già associata a un altro account");
+        });
+        u.email = normalized;
+      }
       users.save(u);
     };
   }

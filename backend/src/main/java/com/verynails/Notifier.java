@@ -28,6 +28,11 @@ public class Notifier {
     send(customerEmail, subject + " – " + storeName, "Ciao " + customer + ",\n" + details);
   }
 
+  public void passwordReset(String email, String customer, String link) {
+    send(email, "Reimposta la password – " + storeName,
+      "Ciao " + customer + ",\nper scegliere una nuova password apri questo link entro 30 minuti:\n\n" + link + "\n\nSe non hai richiesto la modifica, ignora questa email.");
+  }
+
   private void send(String to, String subject, String body) {
     if (to == null || to.isBlank() || from.isBlank()) return;
     try {
