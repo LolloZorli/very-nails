@@ -1,27 +1,29 @@
 # Very Nails
 
 Prenotazioni + fidelity card. Spring Boot 3 (Java 21) · React (Vite) · PostgreSQL su Neon · Render · GitHub Actions.
-Frontend React/Nginx e backend Spring Boot sono due immagini e due servizi Render distinti.
+Backend Spring Boot su Render Web Service Docker; frontend React/Vite su Render Static Site.
 
 ## Messa online
 1. **Neon**: crea un progetto e copia i dati di connessione. Se Neon mostra una URL come `postgresql://UTENTE:PASSWORD@HOST/NOME?sslmode=require`, imposta su Render:
    - `DB_URL` = `jdbc:postgresql://HOST/NOME?sslmode=require` (aggiungi `jdbc:` e sostituisci `postgresql://` con `jdbc:postgresql://`)
    - `DB_USER` = UTENTE
    - `DB_PASSWORD` = PASSWORD
-2. **Render**: scegli *New → Blueprint* e collega il repository. Il Blueprint crea `very-nails-be` e `very-nails-fe` a Francoforte. Nel form inserisci i tre valori Neon, `ADMIN_PHONE`, `ADMIN_PASSWORD` (almeno 10 caratteri), `ADMIN_EMAIL` e i contatti/policy richiesti. `APP_SECRET` viene generato automaticamente. Il frontend inoltra `/api` all'URL pubblico HTTPS del backend (valore iniziale `https://very-nails-be.onrender.com`); se Render assegna un URL diverso, aggiorna `BACKEND_URL` nel servizio `very-nails-fe`. I servizi web gratuiti non possono ricevere richieste dalla rete privata Render, quindi il proxy usa l'URL pubblico dell'API.
-3. Dopo la creazione, copia il Deploy Hook di ciascun servizio. Salvali in GitHub → *Settings → Secrets and variables → Actions* come `RENDER_BE_DEPLOY_HOOK` e `RENDER_FE_DEPLOY_HOOK`.
-4. Attendi che il workflow GitHub Actions termini. Veronica accede dall'URL del servizio frontend con `ADMIN_PHONE`/`ADMIN_PASSWORD`; le clienti si registrano dall'app.
+2. **Render**: scegli *New → Blueprint* e collega il repository sulla branch `master`, come la CI. Il Blueprint crea `very-nails-be` come Web Service Docker e `very-nails-fe` come Static Site. Inserisci i tre valori Neon, `ADMIN_PHONE` e `ADMIN_PASSWORD` (almeno 10 caratteri) e `ADMIN_EMAIL`.
+3. `APP_SECRET` viene generato automaticamente. Inserisci i contatti e le policy del negozio, incluso `PRIVACY_URL`, prima di pubblicare. SMTP (`MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM`) è facoltativo, ma necessario per notifiche e recupero password. Il backend è configurato a Francoforte; lo Static Site viene servito dalla CDN Render.
+4. Dopo che Render mostra i domini assegnati, imposta `FRONTEND_URL` nel backend e `VITE_API_BASE_URL` nello Static Site usando le origini HTTPS effettive, solo schema e host, senza path o slash finale. Il backend usa `FRONTEND_URL` per CORS e link di recupero password; Vite incorpora `VITE_API_BASE_URL` nella build, quindi una modifica a questo valore richiede una nuova build/deploy frontend.
+5. Copia i Deploy Hook dei due servizi. Salvali in GitHub → *Settings → Secrets and variables → Actions* come `RENDER_BE_DEPLOY_HOOK` e `RENDER_FE_DEPLOY_HOOK`.
+6. Dopo aver configurato le due origini e i hook, attendi il prossimo push su `master`: la CI testa e costruisce entrambi i componenti, poi avvia i deploy indipendenti. Le pull request verificano build e test ma non eseguono deploy. Il backend risponde su `/api/catalog`.
 
 Al primo avvio, Flyway crea lo schema Neon. Se il database contiene già le tabelle create dalle versioni precedenti dell'app, Flyway le adotta al livello baseline 1 e applica le migrazioni successive per email, chiusure e recupero password. Hibernate controlla lo schema senza modificarlo (`ddl-auto=validate`). Non cancellare `flyway_schema_history`.
 
 ## Provarla sul computer
-Backend: `cd backend && DB_URL=... DB_USER=... DB_PASSWORD=... ADMIN_PHONE=... ADMIN_PASSWORD=... APP_SECRET="inserisci-un-segreto-casuale-di-almeno-32-caratteri" mvn spring-boot:run`
-Frontend: `cd frontend && npm install && npm run dev` (apre http://localhost:5173)
+Backend: imposta `DB_URL`, `DB_USER`, `DB_PASSWORD`, `ADMIN_PHONE`, `ADMIN_PASSWORD`, `APP_SECRET` (almeno 32 caratteri casuali) e `FRONTEND_URL=http://localhost:5173`, poi esegui `cd backend && mvn spring-boot:run`.
+Frontend: `cd frontend && npm ci && npm run dev` (apre http://localhost:5173). In sviluppo Vite inoltra `/api` al backend su `http://localhost:8080`; non impostare `VITE_API_BASE_URL` in locale.
 
 ## CI, immagini Docker e deploy
-GitHub Actions esegue in parallelo la build e il deploy di frontend e backend, solo sui push a `master` e sulle pull request con destinazione `master`. Ogni immagine viene testata, pubblicata e inviata al proprio deploy hook Render in un job indipendente: un deploy FE non attende né avvia il deploy BE e viceversa.
+GitHub Actions esegue in parallelo test/build del backend e build del frontend sui push a `master` e sulle pull request con destinazione `master`. Sul backend costruisce e pubblica su GHCR l'immagine `ghcr.io/<proprietario>/<repository>-be`, taggata `latest` e `sha-<commit>`, poi invoca il deploy hook Render. Il frontend è una Static Site: Actions non costruisce né pubblica un'immagine Docker, e invoca il suo deploy hook solo dopo la build npm. I deploy sono indipendenti e si avviano solo sui push a `master`.
 
-Le immagini sono `ghcr.io/<proprietario>/<repository>-be` e `ghcr.io/<proprietario>/<repository>-fe`, ognuna con tag `latest` e `sha-<commit>`. GitHub crea i pacchetti GHCR come privati; puoi rendere pubblici entrambi da GitHub → pacchetto → **Package settings** → **Change visibility** → **Public**. Render costruisce i due servizi dai rispettivi Dockerfile nel repository; GHCR conserva le immagini versionate.
+Render costruisce il backend dal `backend/Dockerfile`; l'immagine GHCR è un artefatto versionato separato e non è richiesta al servizio Render. Il frontend statico viene compilato con `npm ci` e `npm run build`, pubblicando `frontend/dist`; non richiede un'immagine o un web server Docker.
 
 In locale: `cd frontend && npm ci && npm run build` e `cd backend && mvn verify`.
 

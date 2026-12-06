@@ -4,7 +4,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.web.cors.CorsUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
@@ -20,11 +22,14 @@ import java.util.Optional;
 public class Security implements HandlerInterceptor, WebMvcConfigurer {
   private final SecretKeySpec key;
   private final UserRepo users;
+  private final String frontendOrigin;
 
-  public Security(@Value("${app.secret}") String secret, UserRepo users) {
+  public Security(@Value("${app.secret}") String secret, @Value("${app.frontend.url}") String frontendUrl, UserRepo users) {
     if (secret == null || secret.length() < 32) throw new IllegalStateException("APP_SECRET deve contenere almeno 32 caratteri casuali");
+    if (frontendUrl == null || frontendUrl.isBlank()) throw new IllegalStateException("FRONTEND_URL deve indicare l'origine del frontend");
     this.key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
     this.users = users;
+    this.frontendOrigin = frontendUrl.replaceAll("/+$", "");
   }
 
   private String sig(String p) {
@@ -39,6 +44,7 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
 
   @Override
   public boolean preHandle(HttpServletRequest rq, HttpServletResponse rs, Object h) throws Exception {
+    if (CorsUtils.isPreFlightRequest(rq)) return true;
     try {
       String[] p = Optional.ofNullable(rq.getHeader("Authorization")).orElse("").replace("Bearer ", "").split("\\.");
       if (p.length == 3 && MessageDigest.isEqual(sig(p[0] + "." + p[1]).getBytes(), p[2].getBytes()) && Long.parseLong(p[1]) > System.currentTimeMillis()) {
@@ -53,5 +59,14 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
   @Override
   public void addInterceptors(InterceptorRegistry r) {
     r.addInterceptor(this).addPathPatterns("/api/**").excludePathPatterns("/api/auth/**", "/api/catalog");
+  }
+
+  @Override
+  public void addCorsMappings(CorsRegistry registry) {
+    registry.addMapping("/api/**")
+      .allowedOrigins(frontendOrigin)
+      .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+      .allowedHeaders("Authorization", "Content-Type")
+      .maxAge(3600);
   }
 }

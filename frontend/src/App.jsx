@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 
 const tk = () => localStorage.getItem('tk')
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 async function api(path, { method = 'GET', body } = {}) {
-  const r = await fetch('/api' + path, {
+  const r = await fetch(`${API_BASE_URL}/api${path}`, {
     method, body: body ? JSON.stringify(body) : undefined,
     headers: { 'Content-Type': 'application/json', ...(tk() ? { Authorization: 'Bearer ' + tk() } : {}) },
   })
