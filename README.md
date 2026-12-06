@@ -8,8 +8,8 @@ Frontend React/Nginx e backend Spring Boot sono due immagini e due servizi Rende
    - `DB_URL` = `jdbc:postgresql://HOST/NOME?sslmode=require` (aggiungi `jdbc:` e sostituisci `postgresql://` con `jdbc:postgresql://`)
    - `DB_USER` = UTENTE
    - `DB_PASSWORD` = PASSWORD
-2. **Render**: scegli *New → Blueprint* e collega il repository. Il Blueprint crea `very-nails-api` e `very-nails-fe` a Francoforte. Nel form inserisci i tre valori Neon, `ADMIN_PHONE`, `ADMIN_PASSWORD` (almeno 10 caratteri), `ADMIN_EMAIL` e i contatti/policy richiesti. `APP_SECRET` viene generato automaticamente. Il frontend inoltra `/api` all'URL pubblico HTTPS del backend (valore iniziale `https://very-nails-api.onrender.com`); se Render assegna un URL diverso, aggiorna `BACKEND_URL` nel servizio `very-nails-fe`. I servizi web gratuiti non possono ricevere richieste dalla rete privata Render, quindi il proxy usa l'URL pubblico dell'API.
-3. Dopo la creazione, copia il Deploy Hook di ciascun servizio. Salvali in GitHub → *Settings → Secrets and variables → Actions* come `RENDER_API_DEPLOY_HOOK` e `RENDER_FE_DEPLOY_HOOK`.
+2. **Render**: scegli *New → Blueprint* e collega il repository. Il Blueprint crea `very-nails-be` e `very-nails-fe` a Francoforte. Nel form inserisci i tre valori Neon, `ADMIN_PHONE`, `ADMIN_PASSWORD` (almeno 10 caratteri), `ADMIN_EMAIL` e i contatti/policy richiesti. `APP_SECRET` viene generato automaticamente. Il frontend inoltra `/api` all'URL pubblico HTTPS del backend (valore iniziale `https://very-nails-be.onrender.com`); se Render assegna un URL diverso, aggiorna `BACKEND_URL` nel servizio `very-nails-fe`. I servizi web gratuiti non possono ricevere richieste dalla rete privata Render, quindi il proxy usa l'URL pubblico dell'API.
+3. Dopo la creazione, copia il Deploy Hook di ciascun servizio. Salvali in GitHub → *Settings → Secrets and variables → Actions* come `RENDER_BE_DEPLOY_HOOK` e `RENDER_FE_DEPLOY_HOOK`.
 4. Attendi che il workflow GitHub Actions termini. Veronica accede dall'URL del servizio frontend con `ADMIN_PHONE`/`ADMIN_PASSWORD`; le clienti si registrano dall'app.
 
 Al primo avvio, Flyway crea lo schema Neon. Se il database contiene già le tabelle create dalle versioni precedenti dell'app, Flyway le adotta al livello baseline 1 e applica la migrazione successiva per email e giorni di chiusura. Hibernate controlla lo schema senza modificarlo (`ddl-auto=validate`). Non cancellare `flyway_schema_history`.
@@ -19,9 +19,9 @@ Backend: `cd backend && DB_URL=... DB_USER=... DB_PASSWORD=... ADMIN_PHONE=... A
 Frontend: `cd frontend && npm install && npm run dev` (apre http://localhost:5173)
 
 ## CI, immagini Docker e deploy
-GitHub Actions esegue in parallelo la build del frontend e `mvn verify` sul backend (inclusi i test), poi verifica entrambe le immagini Docker, solo sui push a `master` e sulle pull request con destinazione `master`. Se tutti i controlli passano, un push su `master` pubblica i due pacchetti GHCR e avvia i deploy Render con i rispettivi hook.
+GitHub Actions esegue in parallelo la build e il deploy di frontend e backend, solo sui push a `master` e sulle pull request con destinazione `master`. Ogni immagine viene testata, pubblicata e inviata al proprio deploy hook Render in un job indipendente: un deploy FE non attende né avvia il deploy BE e viceversa.
 
-Le immagini sono `ghcr.io/<proprietario>/<repository>-backend` e `ghcr.io/<proprietario>/<repository>-frontend`, ognuna con tag `latest` e `sha-<commit>`. GitHub crea i pacchetti GHCR come privati; puoi rendere pubblici entrambi da GitHub → pacchetto → **Package settings** → **Change visibility** → **Public**. Render costruisce i due servizi dai rispettivi Dockerfile nel repository; GHCR conserva le immagini versionate.
+Le immagini sono `ghcr.io/<proprietario>/<repository>-be` e `ghcr.io/<proprietario>/<repository>-fe`, ognuna con tag `latest` e `sha-<commit>`. GitHub crea i pacchetti GHCR come privati; puoi rendere pubblici entrambi da GitHub → pacchetto → **Package settings** → **Change visibility** → **Public**. Render costruisce i due servizi dai rispettivi Dockerfile nel repository; GHCR conserva le immagini versionate.
 
 In locale: `cd frontend && npm ci && npm run build` e `cd backend && mvn verify`.
 

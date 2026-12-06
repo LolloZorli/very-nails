@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: very-nails-api
+    name: very-nails-be
     runtime: docker
     plan: free
     region: frankfurt
@@ -56,4 +56,4 @@ services:
     autoDeploy: false
     envVars:
       - key: BACKEND_URL
-        value: https://very-nails-api.onrender.com
+        value: https://very-nails-be.onrender.com
