@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { parseAuthResponse } from './authResponse.js'
 
 const tk = () => localStorage.getItem('tk')
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
@@ -26,7 +27,11 @@ function Auth({ onDone }) {
     setBusy(true); setErr(''); setNotice('')
     try {
       if (forgot) { await api('/auth/password/forgot', { method: 'POST', body: { email: f.email } }); setNotice('Se l’indirizzo è associato a un account, riceverai un link per reimpostare la password.'); }
-      else { const d = await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: f }); onDone(d.token, d.user) }
+      else {
+        const d = await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: f })
+        const { token, user } = parseAuthResponse(d)
+        onDone(token, user)
+      }
     }
     catch (e) { setErr(e.message) }
     setBusy(false)
