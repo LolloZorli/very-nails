@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseAuthResponse } from '../src/authResponse.js'
+import { canUseFreeTreatment } from '../src/userBenefits.js'
 
 const user = { id: 1, name: 'Veronica', role: 'CLIENT' }
 
@@ -28,4 +29,11 @@ test('rejects missing credentials or an invalid user role', () => {
   ]) {
     assert.throws(() => parseAuthResponse(payload), /Risposta di accesso non valida/)
   }
+})
+
+test('uses server fidelity eligibility and supports older backend responses', () => {
+  assert.equal(canUseFreeTreatment({ stamps: 5, goal: 5, freeEligible: false }), false)
+  assert.equal(canUseFreeTreatment({ stamps: 5, goal: 5, freeEligible: true }), true)
+  assert.equal(canUseFreeTreatment({ stamps: 5, goal: 5 }), true)
+  assert.equal(canUseFreeTreatment({ stamps: 4, goal: 5 }), false)
 })

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { parseAuthResponse } from './authResponse.js'
+import { canUseFreeTreatment } from './userBenefits.js'
 
 const tk = () => localStorage.getItem('tk')
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
@@ -81,7 +82,7 @@ function Book({ cat, user, done }) {
   let m = svc?.minutes || 0, p = svc?.price || 0
   for (const x of cat.extras) { const q = ex[x.id] || 0; m += x.minutes * q; p += x.price * q }
   if (svc) m = Math.min(m, svc.id.startsWith('ric') ? 120 : svc.id.startsWith('rit') ? 80 : 999)
-  const free = svc && user.freeEligible, total = free ? p - svc.price : p
+  const free = svc && canUseFreeTreatment(user), total = free ? p - svc.price : p
   const load = useCallback(() => { if (svc) api(`/slots?date=${date}&minutes=${m}`).then(setSlots).catch(() => setSlots([])) }, [sid, date, m])
   useEffect(() => { setSlot(null); load() }, [load])
   const go = async () => {
@@ -135,13 +136,14 @@ function Mine({ refresh }) {
 
 function Card({ user }) {
   const full = user.stamps >= user.goal
-  const freeBooked = full && !user.freeEligible
+  const freeEligible = canUseFreeTreatment(user)
+  const freeBooked = full && !freeEligible
   return <main><Brand /><h2>Fidelity card</h2>
     <div className="fid">
       <div className="mu">{user.name}</div>
       <div className="stamps">{Array.from({ length: user.goal }, (_, i) => <div key={i} className={'st' + (i < user.stamps ? ' on' : '')}>{i < user.stamps ? '✓' : ''}</div>)}
         <div className={'st gift' + (full ? ' on' : '')}>🎁</div></div>
-      <h3>{user.freeEligible ? 'Il prossimo trattamento è gratis!' : freeBooked ? 'Hai già un trattamento omaggio in prenotazione' : `Ancora ${user.goal - user.stamps} per il trattamento gratis`}</h3>
+      <h3>{freeEligible ? 'Il prossimo trattamento è gratis!' : freeBooked ? 'Hai già un trattamento omaggio in prenotazione' : `Ancora ${user.goal - user.stamps} per il trattamento gratis`}</h3>
       <p className="mu">Ogni trattamento completato aggiunge un timbro. Dopo {user.goal} timbri, il successivo è in omaggio.</p>
       <p className="mu">{user.totalVisits} visite · {user.freeUsed} gratis usati</p>
     </div></main>
