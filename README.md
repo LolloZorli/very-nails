@@ -19,6 +19,9 @@ Al primo avvio, Flyway crea lo schema Neon. Se il database contiene già le tabe
 Backend: imposta `DB_URL`, `DB_USER`, `DB_PASSWORD`, `ADMIN_PHONE`, `ADMIN_PASSWORD`, `APP_SECRET` (almeno 32 caratteri casuali) e `FRONTEND_URL=http://localhost:5173`, poi esegui `cd backend && mvn spring-boot:run`.
 Frontend: `cd frontend && npm ci && npm run dev` (apre http://localhost:5173). In sviluppo Vite inoltra `/api` al backend su `http://localhost:8080`; non impostare `VITE_API_BASE_URL` in locale.
 
+## Installarla come app (PWA)
+Apri il sito pubblicato da Chrome su Android o da Safari su iPhone e scegli **Installa app** / **Aggiungi alla schermata Home** dal menu di condivisione del browser. Very Nails si apre a schermo intero con la sua icona. Prenotazioni, login e agenda richiedono comunque una connessione internet.
+
 ## CI, sicurezza e deploy
 GitHub Actions esegue `mvn -B verify` con Java 21, `npm ci`, `npm test` e `npm run build` con Node 22, la build Docker del backend e le scansioni Gitleaks e Trivy (SARIF). Trivy blocca la pipeline per vulnerabilità HIGH/CRITICAL con fix disponibili; i risultati SARIF sono caricati in Code scanning. Per repository appartenenti a un'organizzazione, Gitleaks richiede anche il secret Actions `GITLEAKS_LICENSE`; per account personali non serve. Le pull request e le push a `collaudo` e `master` eseguono i controlli.
 
