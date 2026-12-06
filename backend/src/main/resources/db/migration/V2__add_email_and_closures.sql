@@ -1,0 +1,7 @@
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(255);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users (email);
+
+CREATE TABLE IF NOT EXISTS closed_dates (
+    date DATE PRIMARY KEY,
+    note VARCHAR(255)
+);

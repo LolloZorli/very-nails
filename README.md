@@ -1,25 +1,27 @@
 # Very Nails
 
 Prenotazioni + fidelity card. Spring Boot 3 (Java 21) · React (Vite) · PostgreSQL su Neon · Render · GitHub Actions.
-Spring serve anche il frontend: un solo servizio su Render.
+Frontend React/Nginx e backend Spring Boot sono due immagini e due servizi Render distinti.
 
 ## Messa online
-1. **Neon** (neon.tech): crea un progetto gratuito. Dalla connection string `postgresql://UTENTE:PASSWORD@HOST/NOME?sslmode=require` ricava:
-   - `DB_URL` = `jdbc:postgresql://HOST/NOME?sslmode=require`
-   - `DB_USER` = UTENTE · `DB_PASSWORD` = PASSWORD
-2. **GitHub**: carica tutto il contenuto di questa cartella (compresa `.github`) in un repository, branch `main`.
-3. **Render**: *New → Blueprint* sul repository. Inserisci `DB_URL`, `DB_USER`, `DB_PASSWORD`, `ADMIN_PHONE` (telefono di Veronica), `ADMIN_PASSWORD` (password di almeno 10 caratteri) e `ADMIN_EMAIL`. `APP_SECRET` viene generato dal Blueprint.
-4. **Deploy automatico**: Render → servizio → *Settings → Deploy Hook*, copia l'URL; GitHub → *Settings → Secrets → Actions* → secret `RENDER_DEPLOY_HOOK`.
-5. Veronica accede con `ADMIN_PHONE`/`ADMIN_PASSWORD` e vede l'**Agenda**; le clienti si registrano da sole.
+1. **Neon**: crea un progetto e copia i dati di connessione. Se Neon mostra una URL come `postgresql://UTENTE:PASSWORD@HOST/NOME?sslmode=require`, imposta su Render:
+   - `DB_URL` = `jdbc:postgresql://HOST/NOME?sslmode=require` (aggiungi `jdbc:` e sostituisci `postgresql://` con `jdbc:postgresql://`)
+   - `DB_USER` = UTENTE
+   - `DB_PASSWORD` = PASSWORD
+2. **Render**: scegli *New → Blueprint* e collega il repository. Il Blueprint crea `very-nails-api` e `very-nails-fe` a Francoforte. Nel form inserisci i tre valori Neon, `ADMIN_PHONE`, `ADMIN_PASSWORD` (almeno 10 caratteri), `ADMIN_EMAIL` e i contatti/policy richiesti. `APP_SECRET` viene generato automaticamente. Il frontend inoltra `/api` all'URL pubblico HTTPS del backend (valore iniziale `https://very-nails-api.onrender.com`); se Render assegna un URL diverso, aggiorna `BACKEND_URL` nel servizio `very-nails-fe`. I servizi web gratuiti non possono ricevere richieste dalla rete privata Render, quindi il proxy usa l'URL pubblico dell'API.
+3. Dopo la creazione, copia il Deploy Hook di ciascun servizio. Salvali in GitHub → *Settings → Secrets and variables → Actions* come `RENDER_API_DEPLOY_HOOK` e `RENDER_FE_DEPLOY_HOOK`.
+4. Attendi che il workflow GitHub Actions termini. Veronica accede dall'URL del servizio frontend con `ADMIN_PHONE`/`ADMIN_PASSWORD`; le clienti si registrano dall'app.
+
+Al primo avvio, Flyway crea lo schema Neon. Se il database contiene già le tabelle create dalle versioni precedenti dell'app, Flyway le adotta al livello baseline 1 e applica la migrazione successiva per email e giorni di chiusura. Hibernate controlla lo schema senza modificarlo (`ddl-auto=validate`). Non cancellare `flyway_schema_history`.
 
 ## Provarla sul computer
-Backend: `cd backend && DB_URL=... DB_USER=... DB_PASSWORD=... ADMIN_PHONE=... ADMIN_PASSWORD=... mvn spring-boot:run`
+Backend: `cd backend && DB_URL=... DB_USER=... DB_PASSWORD=... ADMIN_PHONE=... ADMIN_PASSWORD=... APP_SECRET="inserisci-un-segreto-casuale-di-almeno-32-caratteri" mvn spring-boot:run`
 Frontend: `cd frontend && npm install && npm run dev` (apre http://localhost:5173)
 
 ## CI, immagini Docker e deploy
-GitHub Actions esegue in parallelo la build del frontend e `mvn verify` sul backend (inclusi i test) a ogni pull request e push su qualsiasi branch. Se entrambi passano, un push sul branch predefinito costruisce l'immagine Docker e la pubblica su GitHub Container Registry (GHCR) con i tag `latest` e `sha-<commit>`. Poi viene avviato il deploy Render tramite il secret `RENDER_DEPLOY_HOOK`.
+GitHub Actions esegue in parallelo la build del frontend e `mvn verify` sul backend (inclusi i test) a ogni pull request e push su qualsiasi branch; poi verifica entrambe le immagini Docker. Se tutti i controlli passano, un push sul branch predefinito pubblica due pacchetti GHCR e avvia i deploy Render con i rispettivi hook.
 
-L'immagine si trova in `ghcr.io/<proprietario>/<repository>`. GitHub crea i nuovi pacchetti container come **privati**: per renderli scaricabili pubblicamente, dopo la prima pubblicazione apri il pacchetto in GitHub → **Package settings** → **Change visibility** → **Public**. Il deploy Render attuale continua a costruire dal repository; l'immagine GHCR è pubblicata come artefatto versionato.
+Le immagini sono `ghcr.io/<proprietario>/<repository>-backend` e `ghcr.io/<proprietario>/<repository>-frontend`, ognuna con tag `latest` e `sha-<commit>`. GitHub crea i pacchetti GHCR come privati; puoi rendere pubblici entrambi da GitHub → pacchetto → **Package settings** → **Change visibility** → **Public**. Render costruisce i due servizi dai rispettivi Dockerfile nel repository; GHCR conserva le immagini versionate.
 
 In locale: `cd frontend && npm ci && npm run build` e `cd backend && mvn verify`.
 

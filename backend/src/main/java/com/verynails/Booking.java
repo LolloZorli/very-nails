@@ -13,5 +13,5 @@ public class Booking {
   public int minutes;                    // durata reale
   public int price;
   public boolean free;                // il servizio base è gratis (fidelity)
-  public String status = "BOOKED";    // PENDING (da confermare), BOOKED, DONE, CANCELLED, NOSHOW
+  public String status = "PENDING";   // PENDING (da confermare), BOOKED, DONE, CANCELLED, NOSHOW
 }

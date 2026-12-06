@@ -1,8 +1,6 @@
 name: CI, immagini Docker e deploy
 
-on:
-  push:
-  pull_request:
+on: [push, pull_request]
 
 permissions:
   contents: read
@@ -31,16 +29,48 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
 
-  publish-image:
+  docker-build:
     needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - image: backend
+            context: backend
+            dockerfile: backend/Dockerfile
+          - image: frontend
+            context: frontend
+            dockerfile: frontend/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  publish-image:
+    needs: docker-build
     if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - image: backend
+            context: backend
+            dockerfile: backend/Dockerfile
+          - image: frontend
+            context: frontend
+            dockerfile: frontend/Dockerfile
     permissions:
       contents: read
       packages: write
@@ -55,19 +85,19 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ghcr.io/${{ github.repository }}-${{ matrix.image }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
       - uses: docker/build-push-action@v6
         with:
-          context: .
-          file: Dockerfile
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
   deploy:
     needs: publish-image
@@ -75,7 +105,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - env:
-          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+          API_HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+          FE_HOOK: ${{ secrets.RENDER_FE_DEPLOY_HOOK }}
         run: |
-          test -n "$HOOK" || { echo "Manca il secret RENDER_DEPLOY_HOOK"; exit 1; }
-          curl -fsS -X POST "$HOOK"
+          if [ -z "$API_HOOK" ] || [ -z "$FE_HOOK" ]; then
+            echo "::notice::Immagini pubblicate; deploy Render saltato. Configura RENDER_API_DEPLOY_HOOK e RENDER_FE_DEPLOY_HOOK quando avrai creato i due servizi."
+            exit 0
+          fi
+          curl -fsS -X POST "$API_HOOK"
+          curl -fsS -X POST "$FE_HOOK"

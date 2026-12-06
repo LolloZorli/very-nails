@@ -1,12 +1,15 @@
 services:
   - type: web
-    name: very-nails
+    name: very-nails-api
     runtime: docker
     plan: free
-    autoDeploy: false   # il deploy parte dalla GitHub Action dopo i controlli
+    region: frankfurt
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    autoDeploy: false
     healthCheckPath: /api/catalog
     envVars:
-      - key: DB_URL        # jdbc:postgresql://HOST/DBNAME?sslmode=require
+      - key: DB_URL
         sync: false
       - key: DB_USER
         sync: false
@@ -42,3 +45,15 @@ services:
         sync: false
       - key: PRIVACY_URL
         sync: false
+
+  - type: web
+    name: very-nails-fe
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: ./frontend
+    autoDeploy: false
+    envVars:
+      - key: BACKEND_URL
+        value: https://very-nails-api.onrender.com
