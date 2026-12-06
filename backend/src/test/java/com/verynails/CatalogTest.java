@@ -2,8 +2,10 @@ package com.verynails;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CatalogTest {
   @Test
@@ -25,5 +27,15 @@ class CatalogTest {
     assertEquals(30, Catalog.blocked(1));
     assertEquals(30, Catalog.blocked(30));
     assertEquals(60, Catalog.blocked(31));
+  }
+
+  @Test
+  void keepsTheWholeAppointmentInsideOpeningHoursAndLunchBreak() {
+    assertTrue(Catalog.withinOpeningHours(12 * 60 + 30, 30));
+    assertFalse(Catalog.withinOpeningHours(12 * 60 + 30, 31));
+    assertFalse(Catalog.withinOpeningHours(13 * 60, 30));
+    assertTrue(Catalog.withinOpeningHours(17 * 60 + 30, 30));
+    assertFalse(Catalog.withinOpeningHours(17 * 60 + 30, 31));
+    assertFalse(Catalog.withinOpeningHours(18 * 60, 5));
   }
 }

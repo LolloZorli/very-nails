@@ -37,8 +37,8 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
     catch (Exception e) { throw new IllegalStateException(e); }
   }
 
-  public String token(long id) {
-    String p = id + "." + (System.currentTimeMillis() + 90L * 86400000);
+  public String token(AppUser user) {
+    String p = user.id + "." + (System.currentTimeMillis() + 90L * 86400000) + "." + user.authVersion;
     return p + "." + sig(p);
   }
 
@@ -47,12 +47,20 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
     if (CorsUtils.isPreFlightRequest(rq)) return true;
     try {
       String[] p = Optional.ofNullable(rq.getHeader("Authorization")).orElse("").replace("Bearer ", "").split("\\.");
-      if (p.length == 3 && MessageDigest.isEqual(sig(p[0] + "." + p[1]).getBytes(), p[2].getBytes()) && Long.parseLong(p[1]) > System.currentTimeMillis()) {
-        var u = users.findById(Long.parseLong(p[0]));
-        if (u.isPresent()) { rq.setAttribute("user", u.get()); return true; }
+      if (p.length == 3 || p.length == 4) {
+        String payload = p.length == 4 ? p[0] + "." + p[1] + "." + p[2] : p[0] + "." + p[1];
+        int tokenVersion = p.length == 4 ? Integer.parseInt(p[2]) : 0;
+        String signature = p[p.length - 1];
+        if (MessageDigest.isEqual(sig(payload).getBytes(StandardCharsets.UTF_8), signature.getBytes(StandardCharsets.UTF_8)) && Long.parseLong(p[1]) > System.currentTimeMillis()) {
+          var u = users.findById(Long.parseLong(p[0]));
+          if (u.isPresent() && u.get().authVersion == tokenVersion) { rq.setAttribute("user", u.get()); return true; }
+        }
       }
     } catch (NumberFormatException ignored) {}
-    rs.sendError(401, "Accesso scaduto, effettua di nuovo il login");
+    rs.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+    rs.setContentType("application/json");
+    rs.setCharacterEncoding(StandardCharsets.UTF_8.name());
+    rs.getWriter().write("{\"message\":\"Accesso scaduto, effettua di nuovo il login\"}");
     return false;
   }
 

@@ -7,9 +7,8 @@ public final class Catalog {
   public record Item(String id, String group, String name, String note, int price, int minutes, int maxQty) {}
 
   public static final int GOAL = 5;                 // dopo 5 trattamenti il successivo è gratis
-  // Orari (minuti dalla mezzanotte), lun-ven, slot da 30':
-  // mattina 9:00-13:00 (deve finire entro le 13), pausa 13:00-14:00, pomeriggio dalle 14:00, ultimo inizio alle 18:00
-  public static final int OPEN = 9 * 60, LUNCH_START = 13 * 60, LUNCH_END = 14 * 60, LAST_START = 18 * 60, STEP = 30;
+  // Orari lun-ven, slot da 30': 9:00-13:00 e 14:00-18:00.
+  public static final int OPEN = 9 * 60, LUNCH_START = 13 * 60, LUNCH_END = 14 * 60, CLOSE = 18 * 60, LAST_START = CLOSE, STEP = 30;
 
   public static final List<Item> SERVICES = List.of(
     new Item("ric-sm", "Ricostruzione", "Ricostruzione S/M", "Lunghezza da 1 a 4", 35, 90, 1),
@@ -38,6 +37,15 @@ public final class Catalog {
 
   /** Il prossimo appuntamento parte dal primo orario "tondo" (ogni 30') dopo la fine. */
   public static int blocked(int minutes) { return (minutes + STEP - 1) / STEP * STEP; }
+
+  /** L'intero tempo riservato, arrotondato allo slot successivo, deve stare dentro una fascia di apertura. */
+  public static boolean withinOpeningHours(int startMinute, int minutes) {
+    if (minutes <= 0) return false;
+    int endMinute = startMinute + blocked(minutes);
+    boolean morning = startMinute >= OPEN && startMinute < LUNCH_START && endMinute <= LUNCH_START;
+    boolean afternoon = startMinute >= LUNCH_END && startMinute < CLOSE && endMinute <= CLOSE;
+    return morning || afternoon;
+  }
 
   private Catalog() {}
 }

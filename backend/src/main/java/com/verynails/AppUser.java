@@ -13,4 +13,5 @@ public class AppUser {
   public int stamps;      // timbri nel ciclo corrente
   public int freeUsed;    // trattamenti gratis già usati
   public int totalVisits;
+  public int authVersion; // invalida i token precedenti al cambio/reset password
 }

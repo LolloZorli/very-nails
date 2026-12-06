@@ -4,10 +4,15 @@ import { parseAuthResponse } from './authResponse.js'
 const tk = () => localStorage.getItem('tk')
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 async function api(path, { method = 'GET', body } = {}) {
-  const r = await fetch(`${API_BASE_URL}/api${path}`, {
-    method, body: body ? JSON.stringify(body) : undefined,
-    headers: { 'Content-Type': 'application/json', ...(tk() ? { Authorization: 'Bearer ' + tk() } : {}) },
-  })
+  let r
+  try {
+    r = await fetch(`${API_BASE_URL}/api${path}`, {
+      method, body: body ? JSON.stringify(body) : undefined,
+      headers: { 'Content-Type': 'application/json', ...(tk() ? { Authorization: 'Bearer ' + tk() } : {}) },
+    })
+  } catch {
+    throw new Error('Connessione non disponibile. Controlla la rete e riprova.')
+  }
   const d = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(d.message || 'Errore, riprova')
   return d
@@ -76,7 +81,7 @@ function Book({ cat, user, done }) {
   let m = svc?.minutes || 0, p = svc?.price || 0
   for (const x of cat.extras) { const q = ex[x.id] || 0; m += x.minutes * q; p += x.price * q }
   if (svc) m = Math.min(m, svc.id.startsWith('ric') ? 120 : svc.id.startsWith('rit') ? 80 : 999)
-  const free = svc && user.stamps >= user.goal, total = free ? p - svc.price : p
+  const free = svc && user.freeEligible, total = free ? p - svc.price : p
   const load = useCallback(() => { if (svc) api(`/slots?date=${date}&minutes=${m}`).then(setSlots).catch(() => setSlots([])) }, [sid, date, m])
   useEffect(() => { setSlot(null); load() }, [load])
   const go = async () => {
@@ -130,12 +135,13 @@ function Mine({ refresh }) {
 
 function Card({ user }) {
   const full = user.stamps >= user.goal
+  const freeBooked = full && !user.freeEligible
   return <main><Brand /><h2>Fidelity card</h2>
     <div className="fid">
       <div className="mu">{user.name}</div>
       <div className="stamps">{Array.from({ length: user.goal }, (_, i) => <div key={i} className={'st' + (i < user.stamps ? ' on' : '')}>{i < user.stamps ? '✓' : ''}</div>)}
         <div className={'st gift' + (full ? ' on' : '')}>🎁</div></div>
-      <h3>{full ? 'Il prossimo trattamento è gratis!' : `Ancora ${user.goal - user.stamps} per il trattamento gratis`}</h3>
+      <h3>{user.freeEligible ? 'Il prossimo trattamento è gratis!' : freeBooked ? 'Hai già un trattamento omaggio in prenotazione' : `Ancora ${user.goal - user.stamps} per il trattamento gratis`}</h3>
       <p className="mu">Ogni trattamento completato aggiunge un timbro. Dopo {user.goal} timbri, il successivo è in omaggio.</p>
       <p className="mu">{user.totalVisits} visite · {user.freeUsed} gratis usati</p>
     </div></main>
@@ -144,7 +150,7 @@ function Card({ user }) {
 function Account({ user, refresh }) {
   const [email, setEmail] = useState(user.email || ''), [oldPw, setOldPw] = useState(''), [newPw, setNewPw] = useState(''), [msg, setMsg] = useState('')
   const saveEmail = async () => { try { await api('/me/email', { method: 'PUT', body: { email } }); await refresh(); setMsg('Email aggiornata.') } catch (e) { setMsg(e.message) } }
-  const savePassword = async () => { try { await api('/me/password', { method: 'PUT', body: { currentPassword: oldPw, newPassword: newPw } }); setOldPw(''); setNewPw(''); setMsg('Password aggiornata.') } catch (e) { setMsg(e.message) } }
+  const savePassword = async () => { try { const result = await api('/me/password', { method: 'PUT', body: { currentPassword: oldPw, newPassword: newPw } }); if (result.token) localStorage.setItem('tk', result.token); setOldPw(''); setNewPw(''); setMsg('Password aggiornata.') } catch (e) { setMsg(e.message) } }
   return <main><Brand /><h2>Account</h2><div className="card"><b>{user.name}</b><div className="mu">{user.phone}</div>
     <label>Email per le comunicazioni</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} /><button className="o" onClick={saveEmail}>Aggiorna email</button>
     <h3 style={{ marginTop: 18 }}>Cambia password</h3><input type="password" placeholder="Password attuale" value={oldPw} onChange={e => setOldPw(e.target.value)} />
@@ -206,7 +212,7 @@ export default function App() {
   if (resetToken) return <><PasswordReset token={resetToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setResetToken(null) }} /><StoreInfo info={store} /></>
   if (!user) return <><Auth onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
   const admin = user.role === 'ADMIN'
-  const tabs = admin ? [['agenda', 'Agenda']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
+  const tabs = admin ? [['agenda', 'Agenda'], ['account', 'Account']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
   return <>
     {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}
     {tab === 'mine' && <Mine refresh={refresh} />}

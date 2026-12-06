@@ -23,7 +23,7 @@ public class Api {
   public record PasswordChange(String currentPassword, String newPassword) {}
   public record Edit(String start, Integer minutes) {}
   public record Book(String serviceId, Map<String, Integer> extras, String start) {}
-  public record UserView(Long id, String name, String phone, String email, String role, int stamps, int goal, int freeUsed, int totalVisits) {}
+  public record UserView(Long id, String name, String phone, String email, String role, int stamps, int goal, int freeUsed, int totalVisits, boolean freeEligible) {}
   public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone) {}
 
   private static final ZoneId ROME = ZoneId.of("Europe/Rome");
@@ -45,7 +45,20 @@ public class Api {
   private static ResponseStatusException err(HttpStatus s, String m) { return new ResponseStatusException(s, m); }
   private static String phone(String p) { return p == null ? "" : p.replaceAll("[^0-9+]", ""); }
   private static void admin(AppUser u) { if (!"ADMIN".equals(u.role)) throw err(FORBIDDEN, "Solo per il negozio"); }
-  private UserView view(AppUser u) { return new UserView(u.id, u.name, u.phone, u.email, u.role, u.stamps, Catalog.GOAL, u.freeUsed, u.totalVisits); }
+  private boolean freeEligible(AppUser u) {
+    return u.stamps >= Catalog.GOAL && !bookings.existsByUserIdAndFreeAndStatusIn(u.id, true, List.of("PENDING", "BOOKED"));
+  }
+
+  private UserView view(AppUser u) { return new UserView(u.id, u.name, u.phone, u.email, u.role, u.stamps, Catalog.GOAL, u.freeUsed, u.totalVisits, freeEligible(u)); }
+
+  private void lockBookingWrites() {
+    jdbc.queryForList("select 1 from (select pg_advisory_xact_lock(42)) t");
+  }
+
+  private static LocalDate parseDate(String value) {
+    try { return LocalDate.parse(value); }
+    catch (RuntimeException e) { throw err(BAD_REQUEST, "Data non valida"); }
+  }
 
   private BookingView view(Booking b) {
     AppUser c = users.findById(b.userId).orElse(null);
@@ -61,6 +74,7 @@ public class Api {
   // ---------- accesso ----------
   @PostMapping("/auth/register")
   public Map<String, Object> register(@RequestBody Reg r) {
+    if (r == null) throw err(BAD_REQUEST, "Inserisci i dati per creare l'account");
     String ph = phone(r.phone());
     if (r.name() == null || r.name().isBlank() || ph.length() < 6 || r.password() == null || r.password().length() < 10 || r.email() == null || !r.email().matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"))
       throw err(BAD_REQUEST, "Inserisci nome, telefono, un'email valida e una password di almeno 10 caratteri");
@@ -68,14 +82,15 @@ public class Api {
     if (users.findByEmailIgnoreCase(r.email().trim()).isPresent()) throw err(CONFLICT, "Questa email è già registrata");
     AppUser u = new AppUser(); u.name = r.name().trim(); u.phone = ph; u.email = r.email().trim().toLowerCase(); u.passwordHash = enc.encode(r.password());
     users.save(u);
-    return Map.of("token", sec.token(u.id), "user", view(u));
+    return Map.of("token", sec.token(u), "user", view(u));
   }
 
   @PostMapping("/auth/login")
   public Map<String, Object> login(@RequestBody Login r) {
+    if (r == null) throw err(BAD_REQUEST, "Inserisci telefono e password");
     AppUser u = users.findByPhone(phone(r.phone())).orElse(null);
     if (u == null || r.password() == null || !enc.matches(r.password(), u.passwordHash)) throw err(UNAUTHORIZED, "Telefono o password errati");
-    return Map.of("token", sec.token(u.id), "user", view(u));
+    return Map.of("token", sec.token(u), "user", view(u));
   }
 
   @PostMapping("/auth/password/forgot") @Transactional
@@ -103,7 +118,7 @@ public class Api {
     PasswordResetToken token = resetTokens.findByTokenHashAndExpiresAtAfter(tokenHash(request.token()), LocalDateTime.now(ROME))
       .orElseThrow(() -> err(BAD_REQUEST, "Link di recupero non valido o scaduto"));
     AppUser user = users.findById(token.userId).orElseThrow(() -> err(BAD_REQUEST, "Link di recupero non valido o scaduto"));
-    user.passwordHash = enc.encode(request.password()); users.save(user);
+    user.passwordHash = enc.encode(request.password()); user.authVersion++; users.save(user);
     resetTokens.deleteByUserId(user.id);
     return Map.of("ok", true);
   }
@@ -120,14 +135,17 @@ public class Api {
   public UserView me(@RequestAttribute("user") AppUser u) { return view(u); }
 
   @PutMapping("/me/password")
-  public Map<String, Boolean> changePassword(@RequestAttribute("user") AppUser u, @RequestBody PasswordChange p) {
+  public Map<String, Object> changePassword(@RequestAttribute("user") AppUser u, @RequestBody PasswordChange p) {
+    if (p == null) throw err(BAD_REQUEST, "Inserisci la password attuale e quella nuova");
     if (p.currentPassword() == null || !enc.matches(p.currentPassword(), u.passwordHash)) throw err(UNAUTHORIZED, "La password attuale non è corretta");
     if (p.newPassword() == null || p.newPassword().length() < 10) throw err(BAD_REQUEST, "La nuova password deve avere almeno 10 caratteri");
-    u.passwordHash = enc.encode(p.newPassword()); users.save(u); return Map.of("ok", true);
+    u.passwordHash = enc.encode(p.newPassword()); u.authVersion++; users.save(u);
+    return Map.of("ok", true, "token", sec.token(u));
   }
 
   @PutMapping("/me/email")
   public UserView changeEmail(@RequestAttribute("user") AppUser u, @RequestBody Map<String, String> body) {
+    if (body == null) throw err(BAD_REQUEST, "Inserisci un indirizzo email valido");
     String email = body.getOrDefault("email", "").trim().toLowerCase();
     if (!email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) throw err(BAD_REQUEST, "Inserisci un indirizzo email valido");
     if (users.findByEmailIgnoreCase(email).filter(other -> !other.id.equals(u.id)).isPresent()) throw err(CONFLICT, "Questa email è già associata a un account");
@@ -154,8 +172,7 @@ public class Api {
       .filter(Api::active).toList();
     LocalDateTime now = LocalDateTime.now(ROME);
     for (int m = Catalog.OPEN; m <= Catalog.LAST_START; m += Catalog.STEP) {
-      if (m >= Catalog.LUNCH_START && m < Catalog.LUNCH_END) continue;          // pausa pranzo
-      if (m < Catalog.LUNCH_START && m + minutes > Catalog.LUNCH_START) continue; // la mattina finisce entro le 13
+      if (!Catalog.withinOpeningHours(m, minutes)) continue;
       LocalDateTime s = d.atStartOfDay().plusMinutes(m), e = s.plusMinutes(Catalog.blocked(minutes));
       if (s.isBefore(now)) continue;
       if (busy.stream().noneMatch(b -> b.startAt.isBefore(e) && b.endAt.isAfter(s))) out.add(s.toLocalTime().toString());
@@ -164,11 +181,15 @@ public class Api {
   }
 
   @GetMapping("/slots")
-  public List<String> slots(@RequestParam String date, @RequestParam int minutes) { return freeSlots(LocalDate.parse(date), minutes); }
+  public List<String> slots(@RequestParam String date, @RequestParam int minutes) {
+    if (minutes < 5 || minutes > 480) throw err(BAD_REQUEST, "La durata deve essere tra 5 e 480 minuti");
+    return freeSlots(parseDate(date), minutes);
+  }
 
   @PostMapping("/bookings") @Transactional
   public BookingView create(@RequestAttribute("user") AppUser u, @RequestBody Book b) {
-    jdbc.queryForList("select 1 from (select pg_advisory_xact_lock(42)) t"); // evita doppie prenotazioni
+    if (b == null || b.serviceId() == null || b.start() == null) throw err(BAD_REQUEST, "Seleziona un servizio e un orario");
+    lockBookingWrites(); // evita doppie prenotazioni concorrenti
     Item s = Catalog.find(Catalog.SERVICES, b.serviceId());
     if (s == null) throw err(BAD_REQUEST, "Servizio non valido");
     int min = s.minutes(), price = s.price();
@@ -186,7 +207,7 @@ public class Api {
     try { start = LocalDateTime.parse(b.start()); } catch (Exception e) { throw err(BAD_REQUEST, "Data non valida"); }
     if (!freeSlots(start.toLocalDate(), min).contains(start.toLocalTime().toString()))
       throw err(CONFLICT, "Quell'orario non è più disponibile, sceglierne un altro");
-    boolean free = u.stamps >= Catalog.GOAL && !bookings.existsByUserIdAndFreeAndStatusIn(u.id, true, List.of("PENDING", "BOOKED"));
+    boolean free = freeEligible(u);
     if (free) price -= s.price();
     Booking k = new Booking();
     k.userId = u.id; k.serviceId = s.id(); k.extras = ex.toString(); k.startAt = start; k.minutes = min; k.endAt = start.plusMinutes(Catalog.blocked(min)); k.price = price; k.free = free;
@@ -202,6 +223,7 @@ public class Api {
 
   @DeleteMapping("/bookings/{id}") @Transactional
   public Map<String, Boolean> cancel(@RequestAttribute("user") AppUser u, @PathVariable Long id) {
+    lockBookingWrites();
     Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
     if (!k.userId.equals(u.id) && !"ADMIN".equals(u.role)) throw err(FORBIDDEN, "Non consentito");
     if (!active(k)) throw err(CONFLICT, "Prenotazione già chiusa");
@@ -213,7 +235,7 @@ public class Api {
   // ---------- area negozio ----------
   @GetMapping("/admin/agenda")
   public List<BookingView> agenda(@RequestAttribute("user") AppUser a, @RequestParam String date) {
-    admin(a); LocalDate d = LocalDate.parse(date);
+    admin(a); LocalDate d = parseDate(date);
     return bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream().map(this::view).toList();
   }
 
@@ -230,20 +252,20 @@ public class Api {
 
   @PutMapping("/admin/closures/{date}")
   public Map<String, Boolean> closeDate(@RequestAttribute("user") AppUser a, @PathVariable String date, @RequestBody(required = false) Map<String, String> body) {
-    admin(a); LocalDate d = LocalDate.parse(date); ClosedDate c = new ClosedDate(); c.date = d;
+    admin(a); LocalDate d = parseDate(date); ClosedDate c = new ClosedDate(); c.date = d;
     c.note = body == null || body.getOrDefault("note", "").isBlank() ? "Chiusura" : body.get("note").trim(); closedDates.save(c); return Map.of("ok", true);
   }
 
   @DeleteMapping("/admin/closures/{date}")
   public Map<String, Boolean> reopenDate(@RequestAttribute("user") AppUser a, @PathVariable String date) {
-    admin(a); closedDates.deleteById(LocalDate.parse(date)); return Map.of("ok", true);
+    admin(a); closedDates.deleteById(parseDate(date)); return Map.of("ok", true);
   }
 
   /** Conferma una richiesta (o sposta/ridimensiona una prenotazione): orario e durata si possono cambiare. */
   @PostMapping("/admin/bookings/{id}/confirm") @Transactional
   public Map<String, Boolean> confirm(@RequestAttribute("user") AppUser a, @PathVariable Long id, @RequestBody(required = false) Edit e) {
     admin(a);
-    jdbc.queryForList("select 1 from (select pg_advisory_xact_lock(42)) t");
+    lockBookingWrites();
     Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
     if (!active(k)) throw err(CONFLICT, "Prenotazione già chiusa");
     LocalDateTime start = k.startAt; int min = k.minutes;
@@ -268,6 +290,7 @@ public class Api {
   @PostMapping("/admin/bookings/{id}/done") @Transactional
   public Map<String, Boolean> done(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
     admin(a);
+    lockBookingWrites();
     Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
     if (!k.status.equals("BOOKED")) throw err(CONFLICT, "Prenotazione già chiusa");
     AppUser c = users.findById(k.userId).orElseThrow();
@@ -279,8 +302,10 @@ public class Api {
   @PostMapping("/admin/bookings/{id}/noshow") @Transactional
   public Map<String, Boolean> noshow(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
     admin(a);
+    lockBookingWrites();
     Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
-    if (k.status.equals("BOOKED")) k.status = "NOSHOW";
+    if (!k.status.equals("BOOKED")) throw err(CONFLICT, "Puoi segnare come non presentata solo una prenotazione confermata");
+    k.status = "NOSHOW";
     return Map.of("ok", true);
   }
 }
