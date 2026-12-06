@@ -19,7 +19,7 @@ Backend: `cd backend && DB_URL=... DB_USER=... DB_PASSWORD=... ADMIN_PHONE=... A
 Frontend: `cd frontend && npm install && npm run dev` (apre http://localhost:5173)
 
 ## CI, immagini Docker e deploy
-GitHub Actions esegue in parallelo la build del frontend e `mvn verify` sul backend (inclusi i test) a ogni pull request e push su qualsiasi branch; poi verifica entrambe le immagini Docker. Se tutti i controlli passano, un push sul branch predefinito pubblica due pacchetti GHCR e avvia i deploy Render con i rispettivi hook.
+GitHub Actions esegue in parallelo la build del frontend e `mvn verify` sul backend (inclusi i test), poi verifica entrambe le immagini Docker, solo sui push a `master` e sulle pull request con destinazione `master`. Se tutti i controlli passano, un push su `master` pubblica i due pacchetti GHCR e avvia i deploy Render con i rispettivi hook.
 
 Le immagini sono `ghcr.io/<proprietario>/<repository>-backend` e `ghcr.io/<proprietario>/<repository>-frontend`, ognuna con tag `latest` e `sha-<commit>`. GitHub crea i pacchetti GHCR come privati; puoi rendere pubblici entrambi da GitHub → pacchetto → **Package settings** → **Change visibility** → **Public**. Render costruisce i due servizi dai rispettivi Dockerfile nel repository; GHCR conserva le immagini versionate.
 
