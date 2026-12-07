@@ -31,7 +31,7 @@ const addToCalendar = booking => {
   const link = document.createElement('a'); link.href = url; link.download = `very-nails-${booking.start.slice(0, 10)}.ics`; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-const Brand = () => <div className="brand"><img src="/verynails-logo.jpeg" alt="Very Nails" /><span>by Veronica Montorselli</span></div>
+const Brand = () => <div className="brand"><img src="/verynails-logo.jpeg" alt="" /><div><strong>Very Nails</strong><span>by Veronica Montorselli</span></div></div>
 
 function Auth({ onDone }) {
   const [reg, setReg] = useState(false), [forgot, setForgot] = useState(false), [f, setF] = useState({ name: '', phone: '', email: '', password: '' }), [err, setErr] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
@@ -99,21 +99,22 @@ function Book({ cat, user, done }) {
     setBusy(false)
   }
   const bump = (x, d) => setEx({ ...ex, [x.id]: Math.max(0, Math.min(x.maxQty, (ex[x.id] || 0) + d)) })
-  return <main><Brand /><h2>Prenota</h2>
+  return <main className="booking-layout"><Brand /><div className="page-intro"><span className="eyebrow">PRENOTAZIONE ONLINE</span><h2>Prenota il tuo trattamento</h2><p className="mu">Scegli il servizio, aggiungi eventuali extra e seleziona il giorno e l’orario che preferisci.</p></div>
     {free && <div className="sum">🎁 Hai completato la tessera: il tuo prossimo trattamento è <b>gratis</b>.</div>}
-    {['Ricostruzione', 'Ritocco mensile', 'Altri servizi'].map(g => <div key={g}>
-      <h3 style={{ margin: '14px 0 4px' }}>{g}</h3>
-      {cat.services.filter(s => s.group === g).map(s => <button key={s.id} className={'opt' + (sid === s.id ? ' on' : '')} onClick={() => setSid(s.id)}>
+    <div className="step-title"><span className="step-number">1</span><div><h3>Scegli il servizio</h3><p className="mu">Tocca una voce per selezionarla.</p></div></div>
+    <div className="service-grid">{['Ricostruzione', 'Ritocco mensile', 'Altri servizi'].map(g => <section className="service-group" key={g}>
+      <h3>{g}</h3>
+      {cat.services.filter(s => s.group === g).map(s => <button key={s.id} aria-pressed={sid === s.id} className={'opt' + (sid === s.id ? ' on' : '')} onClick={() => setSid(s.id)}>
         <span><b>{s.name}</b><br /><span className="mu">{[s.note, dur(s.minutes)].filter(Boolean).join(' · ')}</span></span><span className="price">{eur(s.price)}</span></button>)}
-    </div>)}
+    </section>)}</div>
     {svc && <>
-      <h3 style={{ margin: '18px 0 4px' }}>Aggiunte</h3>
-      {cat.extras.map(x => <div className="card row" key={x.id}>
+      <section className="booking-section"><div className="step-title"><span className="step-number">2</span><div><h3>Personalizza</h3><p className="mu">Aggiungi eventuali extra al trattamento.</p></div></div>
+      {cat.extras.map(x => <div className="card row extra-row" key={x.id}>
         <span><b>{x.name}</b><br /><span className="mu">{[x.note, x.price ? '+' + eur(x.price) : '', '+' + x.minutes + ' min'].filter(Boolean).join(' · ')}</span></span>
         {x.price === 0 && x.note?.toLowerCase().includes('prezzo da definire') ? <span className="mu">Non prenotabile online</span> : x.maxQty === 1 ? <button className={ex[x.id] ? '' : 'o'} onClick={() => bump(x, ex[x.id] ? -1 : 1)}>{ex[x.id] ? 'Aggiunta' : 'Aggiungi'}</button>
           : <span className="qty"><button className="o" onClick={() => bump(x, -1)}>−</button>{ex[x.id] || 0}<button className="o" onClick={() => bump(x, 1)}>+</button></span>}
       </div>)}
-      <h3 style={{ margin: '18px 0 4px' }}>Quando</h3>
+      </section><section className="booking-section"><div className="step-title"><span className="step-number">3</span><div><h3>Scegli giorno e ora</h3><p className="mu">Gli orari disponibili si aggiornano in base al servizio.</p></div></div>
       <input type="date" min={today()} value={date} onChange={e => setDate(e.target.value)} />
       <div className="slots">{slots.length ? slots.map(s => <button key={s} className={slot === s ? 'on' : ''} onClick={() => setSlot(s)}>{s}</button>)
         : <span className="mu">Nessun orario libero in questo giorno (sabato e domenica chiuso).</span>}</div>
@@ -121,6 +122,7 @@ function Book({ cat, user, done }) {
         <div className="mu">Veronica riceve la richiesta e la conferma: se serve più tempo, ti avvisa e può cambiare l’orario.</div></div>
       {err && <div className="err">{err}</div>}
       <button style={{ width: '100%' }} disabled={!slot || busy} onClick={go}>Invia richiesta</button>
+      </section>
     </>}
   </main>
 }
