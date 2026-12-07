@@ -23,6 +23,13 @@ const dur = m => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ' ' + (m % 60) + 
 const when = s => new Date(s).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
 const today = () => new Date().toLocaleDateString('sv')
 const STATUS = { PENDING: 'In attesa di conferma', BOOKED: 'Confermata', DONE: 'Completata', CANCELLED: 'Annullata', NOSHOW: 'Non presentata' }
+const calendarDate = value => new Date(value).toISOString().replaceAll('-', '').replaceAll(':', '').replace(/\.\d{3}Z$/, 'Z')
+const addToCalendar = booking => {
+  const escape = value => String(value || '').replaceAll('\\', '\\\\').replaceAll(';', '\\;').replaceAll(',', '\\,').replaceAll('\n', '\\n')
+  const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Very Nails//Prenotazioni//IT', 'BEGIN:VEVENT', `UID:verynails-${booking.id}@verynails`, `DTSTAMP:${calendarDate(new Date())}`, `DTSTART:${calendarDate(booking.start)}`, `DTEND:${calendarDate(booking.end)}`, `SUMMARY:${escape(`Very Nails · ${booking.service}`)}`, `DESCRIPTION:${escape(`${booking.extras || ''}${booking.price ? ` · ${booking.price} €` : ''} · Promemoria appuntamento`)}`, 'BEGIN:VALARM', 'TRIGGER:-P1D', 'ACTION:DISPLAY', 'DESCRIPTION:Domani hai un appuntamento da Very Nails', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n')
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/calendar;charset=utf-8' }))
+  const link = document.createElement('a'); link.href = url; link.download = `very-nails-${booking.start.slice(0, 10)}.ics`; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 const Brand = () => <div className="brand"><img src="/verynails-logo.jpeg" alt="Very Nails" /><span>by Veronica Montorselli</span></div>
 
@@ -118,17 +125,20 @@ function Book({ cat, user, done }) {
   </main>
 }
 
-function Mine({ refresh }) {
+function Mine({ refresh, store }) {
   const [list, setList] = useState(null)
   const load = () => api('/bookings/mine').then(setList)
   useEffect(() => { load() }, [])
   const cancel = async id => { if (confirm('Annullare la prenotazione?')) { await api('/bookings/' + id, { method: 'DELETE' }); load(); refresh() } }
-  return <main><Brand /><h2>Le mie prenotazioni</h2>
+  const upcoming = list?.filter(b => ['PENDING', 'BOOKED'].includes(b.status) && new Date(b.start) >= new Date()).sort((a, b) => new Date(a.start) - new Date(b.start))[0]
+  return <main><Brand /><p className="eyebrow">IL TUO SPAZIO</p><h2>Le mie prenotazioni</h2>
+    {upcoming && <section className="upcoming"><span className="upcoming-kicker">IL PROSSIMO APPUNTAMENTO</span><h3>{upcoming.service}</h3><p>{when(upcoming.start)}</p><span className="badge">{STATUS[upcoming.status]}</span><div className="row upcoming-actions"><button onClick={() => addToCalendar(upcoming)}>＋ Aggiungi al calendario</button>{(store?.phone || store?.email) && <button className="o" onClick={() => { const phone = store?.phone?.replace(/[^0-9+]/g, ''); const message = encodeURIComponent(`Ciao Veronica, vorrei chiedere di spostare il mio appuntamento del ${when(upcoming.start)} (${upcoming.service}).`); if (phone) window.open(`https://wa.me/${phone.replace(/^\+/, '')}?text=${message}`, '_blank', 'noopener,noreferrer'); else window.location.href = `mailto:${store.email}?subject=${encodeURIComponent('Richiesta spostamento appuntamento')}&body=${message}` }}>Chiedi di spostarlo</button>}</div><p className="mu">Il promemoria viene salvato nel calendario del tuo telefono.</p></section>}
     {!list ? <p className="mu">Caricamento…</p> : !list.length ? <p className="mu">Non hai ancora prenotazioni.</p> :
       list.map(b => <div className="card" key={b.id}>
         <div className="row"><h3>{b.service}</h3><span className="badge">{STATUS[b.status]}</span></div>
         <div>{when(b.start)}</div>{b.extras && <div className="mu">{b.extras}</div>}
         <div className="price">{b.free ? 'Servizio gratis · ' : ''}{eur(b.price)}</div>
+        {b.status === 'BOOKED' && <button className="o" style={{ marginTop: 8 }} onClick={() => addToCalendar(b)}>Aggiungi al calendario</button>}
         {(b.status === 'BOOKED' || b.status === 'PENDING') && <button className="o" style={{ marginTop: 8 }} onClick={() => cancel(b.id)}>Annulla</button>}
       </div>)}
   </main>
@@ -217,7 +227,7 @@ export default function App() {
   const tabs = admin ? [['agenda', 'Agenda'], ['account', 'Account']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
   return <>
     {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}
-    {tab === 'mine' && <Mine refresh={refresh} />}
+    {tab === 'mine' && <Mine refresh={refresh} store={store} />}
     {tab === 'card' && <Card user={user} />}
     {tab === 'agenda' && <Agenda />}
     {tab === 'account' && <Account user={user} refresh={refresh} />}
