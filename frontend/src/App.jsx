@@ -214,7 +214,11 @@ function Agenda() {
 }
 
 export default function App() {
-  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [store, setStore] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book'), [resetToken, setResetToken] = useState(() => new URLSearchParams(window.location.search).get('reset'))
+  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [store, setStore] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book'), [resetToken, setResetToken] = useState(() => {
+    const url = new URL(window.location.href), token = url.searchParams.get('reset')
+    if (token) { url.searchParams.delete('reset'); window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`) }
+    return token
+  })
   const refresh = useCallback(() => api('/me').then(setUser).catch(() => {}), [])
   useEffect(() => {
     api('/catalog').then(setCat).catch(() => setDown(true))

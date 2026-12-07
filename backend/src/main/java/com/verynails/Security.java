@@ -66,6 +66,16 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
 
   @Override
   public void addInterceptors(InterceptorRegistry r) {
+    r.addInterceptor(new HandlerInterceptor() {
+      @Override public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("X-Frame-Options", "DENY");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+        response.setHeader("Cache-Control", "no-store");
+        return true;
+      }
+    }).addPathPatterns("/api/**");
     r.addInterceptor(this).addPathPatterns("/api/**").excludePathPatterns("/api/auth/**", "/api/catalog");
   }
 
