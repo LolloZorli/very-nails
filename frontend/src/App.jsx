@@ -34,14 +34,14 @@ const addToCalendar = booking => {
 const Brand = () => <div className="brand"><img src="/verynails-logo.jpeg" alt="" /><div><strong>Very Nails</strong><span>by Veronica Montorselli</span></div></div>
 
 function Auth({ onDone }) {
-  const [reg, setReg] = useState(false), [forgot, setForgot] = useState(false), [f, setF] = useState({ name: '', phone: '', email: '', password: '' }), [err, setErr] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
+  const [reg, setReg] = useState(false), [forgot, setForgot] = useState(false), [f, setF] = useState({ name: '', phone: '', identifier: '', email: '', password: '' }), [err, setErr] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
   const go = async () => {
     setBusy(true); setErr(''); setNotice('')
     try {
       if (forgot) { await api('/auth/password/forgot', { method: 'POST', body: { email: f.email } }); setNotice('Se l’indirizzo è associato a un account, riceverai un link per reimpostare la password.'); }
       else {
-        const d = await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: f })
+        const d = await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: reg ? f : { identifier: f.identifier.trim(), password: f.password } })
         const { token, user } = parseAuthResponse(d)
         onDone(token, user)
       }
@@ -49,12 +49,12 @@ function Auth({ onDone }) {
     catch (e) { setErr(e.message) }
     setBusy(false)
   }
-  return <main><Brand />
+  return <main className="auth-main"><Brand />
     <h2>{forgot ? 'Recupera la password' : reg ? 'Crea il tuo account' : 'Accedi'}</h2>
-    {reg && <input placeholder="Nome e cognome" value={f.name} onChange={set('name')} />}
-    {!forgot && <input placeholder="Telefono" inputMode="tel" value={f.phone} onChange={set('phone')} />}
-    {(reg || forgot) && <input type="email" placeholder={reg ? 'Email per gli aggiornamenti' : 'La tua email'} value={f.email} onChange={set('email')} onKeyDown={e => e.key === 'Enter' && go()} />}
-    {!forgot && <input type="password" placeholder={reg ? 'Password (almeno 10 caratteri)' : 'Password'} value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />}
+    {reg && <><label htmlFor="auth-name">Nome e cognome</label><input id="auth-name" autoComplete="name" placeholder="Es. Maria Rossi" value={f.name} onChange={set('name')} /></>}
+    {!forgot && <><label htmlFor="auth-identifier">{reg ? 'Telefono' : 'Telefono o email'}</label><input id="auth-identifier" type="text" inputMode={reg ? 'tel' : 'email'} autoComplete={reg ? 'tel' : 'username'} autoCapitalize="none" autoCorrect="off" spellCheck="false" placeholder={reg ? 'Il tuo numero di telefono' : 'Inserisci telefono o email'} value={reg ? f.phone : f.identifier} onChange={e => setF({ ...f, [reg ? 'phone' : 'identifier']: e.target.value })} onKeyDown={e => e.key === 'Enter' && go()} />{!reg && <p className="field-hint">Puoi usare il numero con cui ti sei registrata oppure la tua email.</p>}</>}
+    {(reg || forgot) && <><label htmlFor="auth-email">Email</label><input id="auth-email" type="email" autoComplete="email" inputMode="email" placeholder={reg ? 'La tua email per le comunicazioni' : 'L’email associata all’account'} value={f.email} onChange={set('email')} onKeyDown={e => e.key === 'Enter' && go()} /></>}
+    {!forgot && <><label htmlFor="auth-password">Password</label><input id="auth-password" type="password" autoComplete={reg ? 'new-password' : 'current-password'} placeholder={reg ? 'Almeno 10 caratteri' : 'La tua password'} value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} /></>}
     {err && <div className="err">{err}</div>}
     {notice && <p className="mu">{notice}</p>}
     <button style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{forgot ? 'Invia link di recupero' : reg ? 'Registrati' : 'Entra'}</button>
@@ -74,8 +74,8 @@ function PasswordReset({ token, onDone }) {
     catch (e) { setError(e.message) }
     setBusy(false)
   }
-  if (complete) return <main><Brand /><h2>Password aggiornata</h2><p className="mu">Ora puoi accedere con la nuova password.</p><button style={{ width: '100%' }} onClick={onDone}>Vai all’accesso</button></main>
-  return <main><Brand /><h2>Imposta una nuova password</h2>
+  if (complete) return <main className="auth-main"><Brand /><h2>Password aggiornata</h2><p className="mu">Ora puoi accedere con la nuova password.</p><button style={{ width: '100%' }} onClick={onDone}>Vai all’accesso</button></main>
+  return <main className="auth-main"><Brand /><h2>Imposta una nuova password</h2>
     <input type="password" autoComplete="new-password" placeholder="Nuova password (almeno 10 caratteri)" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && submit()} />
     {error && <div className="err">{error}</div>}
     <button style={{ width: '100%' }} disabled={busy} onClick={submit}>Salva la nuova password</button>
@@ -161,15 +161,15 @@ function Card({ user }) {
     </div></main>
 }
 
-function Account({ user, refresh }) {
+function Account({ user, refresh, onLogout }) {
   const [email, setEmail] = useState(user.email || ''), [oldPw, setOldPw] = useState(''), [newPw, setNewPw] = useState(''), [msg, setMsg] = useState('')
   const saveEmail = async () => { try { await api('/me/email', { method: 'PUT', body: { email } }); await refresh(); setMsg('Email aggiornata.') } catch (e) { setMsg(e.message) } }
   const savePassword = async () => { try { const result = await api('/me/password', { method: 'PUT', body: { currentPassword: oldPw, newPassword: newPw } }); if (result.token) localStorage.setItem('tk', result.token); setOldPw(''); setNewPw(''); setMsg('Password aggiornata.') } catch (e) { setMsg(e.message) } }
-  return <main><Brand /><h2>Account</h2><div className="card"><b>{user.name}</b><div className="mu">{user.phone}</div>
+  return <main><Brand /><p className="eyebrow">IMPOSTAZIONI PERSONALI</p><h2>Account</h2><div className="card"><b>{user.name}</b><div className="mu">{user.phone}</div>
     <label>Email per le comunicazioni</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} /><button className="o" onClick={saveEmail}>Aggiorna email</button>
     <h3 style={{ marginTop: 18 }}>Cambia password</h3><input type="password" placeholder="Password attuale" value={oldPw} onChange={e => setOldPw(e.target.value)} />
     <input type="password" placeholder="Nuova password (almeno 10 caratteri)" value={newPw} onChange={e => setNewPw(e.target.value)} /><button onClick={savePassword}>Aggiorna password</button>
-    {msg && <p className="mu">{msg}</p>}</div></main>
+    {msg && <p className="mu" role="status">{msg}</p>}</div><div className="account-actions"><button className="o logout" onClick={onLogout}>Esci dall’account</button></div></main>
 }
 
 function StoreInfo({ info }) {
@@ -213,6 +213,41 @@ function Agenda() {
   </main>
 }
 
+function Customers() {
+  const [query, setQuery] = useState(''), [results, setResults] = useState([]), [selected, setSelected] = useState(null), [notes, setNotes] = useState(''), [message, setMessage] = useState(''), [busy, setBusy] = useState(false)
+  const search = async value => {
+    setBusy(true); setMessage('')
+    try { setResults(await api('/admin/customers?q=' + encodeURIComponent(value))); }
+    catch (e) { setMessage(e.message) }
+    setBusy(false)
+  }
+  useEffect(() => { search('') }, [])
+  const open = async customer => {
+    setBusy(true); setMessage('')
+    try { const profile = await api('/admin/customers/' + customer.id); setSelected(profile); setNotes(profile.notes || '') }
+    catch (e) { setMessage(e.message) }
+    setBusy(false)
+  }
+  const save = async () => {
+    if (!selected) return
+    setBusy(true); setMessage('')
+    try { await api(`/admin/customers/${selected.customer.id}/notes`, { method: 'PUT', body: { notes } }); setMessage('Note salvate.') }
+    catch (e) { setMessage(e.message) }
+    setBusy(false)
+  }
+  return <main><Brand /><p className="eyebrow">GESTIONE CLIENTI</p><h2>Clienti</h2>
+    <form className="row customer-search" onSubmit={e => { e.preventDefault(); search(query) }}><input aria-label="Cerca cliente" placeholder="Nome, telefono o email" value={query} onChange={e => setQuery(e.target.value)} /><button disabled={busy}>Cerca</button></form>
+    {message && <p className="mu" role="status">{message}</p>}
+    <div className="customer-layout"><section aria-label="Elenco clienti">{results.map(c => <button type="button" className={'card customer-result' + (selected?.customer.id === c.id ? ' on' : '')} key={c.id} onClick={() => open(c)}><b>{c.name}</b><span>{c.phone}</span><span>{c.email || 'Email non inserita'}</span><small>{c.totalVisits} visite · {c.stamps} timbri</small></button>)}{!results.length && <p className="mu">{busy ? 'Caricamento…' : 'Nessuna cliente trovata.'}</p>}</section>
+      {selected && <section className="card customer-profile"><div className="row"><h3>{selected.customer.name}</h3><span className="badge">{selected.customer.totalVisits} visite</span></div><a href={'tel:' + selected.customer.phone}>{selected.customer.phone}</a>{selected.customer.email && <a href={'mailto:' + selected.customer.email}>{selected.customer.email}</a>}
+        <p className="mu">Tessera: {selected.customer.stamps}/{selected.customer.goal} · omaggi usati: {selected.customer.freeUsed}</p>
+        <label htmlFor="customer-notes">Note interne</label><textarea id="customer-notes" maxLength={4000} rows={4} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Preferenze o informazioni utili per il prossimo appuntamento" /><button disabled={busy} onClick={save}>Salva note</button>
+        <h3 style={{ marginTop: 22 }}>Storico appuntamenti</h3>{selected.bookings.length ? selected.bookings.map(b => <article className="customer-booking" key={b.id}><b>{when(b.start)}</b><span>{b.service}{b.extras ? ' · ' + b.extras : ''}</span><small>{STATUS[b.status]} · {b.price} €</small></article>) : <p className="mu">Nessun appuntamento registrato.</p>}
+      </section>}
+    </div>
+  </main>
+}
+
 export default function App() {
   const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [store, setStore] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book'), [resetToken, setResetToken] = useState(() => {
     const url = new URL(window.location.href), token = url.searchParams.get('reset')
@@ -230,15 +265,16 @@ export default function App() {
   if (resetToken) return <><PasswordReset token={resetToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setResetToken(null) }} /><StoreInfo info={store} /></>
   if (!user) return <><Auth onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
   const admin = user.role === 'ADMIN'
-  const tabs = admin ? [['agenda', 'Agenda'], ['account', 'Account']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
+  const tabs = admin ? [['agenda', 'Agenda'], ['customers', 'Clienti'], ['account', 'Account']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
+  const logout = () => { localStorage.removeItem('tk'); setUser(null); setTab('book') }
   return <>
     {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}
     {tab === 'mine' && <Mine refresh={refresh} store={store} />}
     {tab === 'card' && <Card user={user} />}
     {tab === 'agenda' && <Agenda />}
-    {tab === 'account' && <Account user={user} refresh={refresh} />}
+    {tab === 'customers' && <Customers />}
+    {tab === 'account' && <Account user={user} refresh={refresh} onLogout={logout} />}
     <StoreInfo info={store} />
-    <nav>{tabs.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => { refresh(); setTab(k) }}>{l}</button>)}
-      <button onClick={() => { localStorage.removeItem('tk'); setUser(null) }}>Esci</button></nav>
+    <nav aria-label="Navigazione principale">{tabs.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} className={tab === k ? 'on' : ''} onClick={() => { refresh(); setTab(k) }}>{l}</button>)}</nav>
   </>
 }

@@ -1,6 +1,6 @@
 package com.verynails;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.SimpleMailMessage;
@@ -20,22 +20,26 @@ import java.util.Map;
 @Component
 public class Notifier {
   private final ObjectProvider<JavaMailSender> sender;
+  private final UserRepo users;
   private final String from, adminEmail, storeName, brevoApiKey;
-  private final ObjectMapper objectMapper;
+  private final JsonMapper objectMapper;
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
   public Notifier(ObjectProvider<JavaMailSender> sender,
+      UserRepo users,
       @Value("${app.mail.from:}") String from,
       @Value("${app.admin.email:}") String adminEmail,
       @Value("${app.store.name}") String storeName,
       @Value("${app.mail.brevo-api-key:}") String brevoApiKey,
-      ObjectMapper objectMapper) {
-    this.sender = sender; this.from = from; this.adminEmail = adminEmail; this.storeName = storeName;
+      JsonMapper objectMapper) {
+    this.sender = sender; this.users = users; this.from = from; this.adminEmail = adminEmail; this.storeName = storeName;
     this.brevoApiKey = brevoApiKey; this.objectMapper = objectMapper;
   }
 
   public void booking(String customerEmail, String customer, String details) {
-    send(adminEmail, "Nuova richiesta di prenotazione", customer + " ha inviato una richiesta.\n" + details);
+    String adminRecipient = users.findFirstByRoleOrderByIdAsc("ADMIN")
+      .map(user -> user.email).filter(email -> email != null && !email.isBlank()).orElse(adminEmail);
+    send(adminRecipient, "Nuova richiesta di prenotazione", customer + " ha inviato una richiesta.\n" + details);
     send(customerEmail, "Richiesta ricevuta – " + storeName, "Ciao " + customer + ",\nabbiamo ricevuto la tua richiesta. Ti avviseremo quando sarà confermata.\n\n" + details);
   }
 
@@ -48,23 +52,29 @@ public class Notifier {
       "Ciao " + customer + ",\nper scegliere una nuova password apri questo link entro 30 minuti:\n\n" + link + "\n\nSe non hai richiesto la modifica, ignora questa email.");
   }
 
-  private void send(String to, String subject, String body) {
-    if (to == null || to.isBlank() || from.isBlank()) return;
+  public boolean reminder(String email, String customer, String appointment) {
+    return send(email, "Promemoria appuntamento – " + storeName,
+      "Ciao " + customer + ",\nti ricordiamo il tuo appuntamento di domani, " + appointment + ".\n\nA presto!\n" + storeName);
+  }
+
+  private boolean send(String to, String subject, String body) {
+    if (to == null || to.isBlank() || from.isBlank()) return false;
     if (!brevoApiKey.isBlank()) {
-      sendWithBrevoApi(to, subject, body);
-      return;
+      return sendWithBrevoApi(to, subject, body);
     }
     try {
       JavaMailSender mail = sender.getIfAvailable();
-      if (mail == null) return;
+      if (mail == null) return false;
       SimpleMailMessage msg = new SimpleMailMessage(); msg.setFrom(from); msg.setTo(to); msg.setSubject(subject); msg.setText(body);
       mail.send(msg);
+      return true;
     } catch (RuntimeException e) {
       System.err.println("Invio email SMTP non riuscito (" + e.getClass().getSimpleName() + ").");
+      return false;
     }
   }
 
-  private void sendWithBrevoApi(String to, String subject, String body) {
+  private boolean sendWithBrevoApi(String to, String subject, String body) {
     try {
       Map<String, Object> payload = Map.of(
         "sender", Map.of("name", storeName, "email", from),
@@ -80,13 +90,18 @@ public class Notifier {
         .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
         .build();
       HttpResponse<Void> response = http.send(request, HttpResponse.BodyHandlers.discarding());
-      if (response.statusCode() < 200 || response.statusCode() >= 300)
+      if (response.statusCode() < 200 || response.statusCode() >= 300) {
         System.err.println("Invio email Brevo API non riuscito (HTTP " + response.statusCode() + ").");
+        return false;
+      }
+      return true;
     } catch (IOException e) {
       System.err.println("Invio email Brevo API non riuscito (errore di rete o serializzazione).");
+      return false;
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       System.err.println("Invio email Brevo API interrotto.");
+      return false;
     }
   }
 }

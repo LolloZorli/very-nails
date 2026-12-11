@@ -4,9 +4,10 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
-@SpringBootApplication
+@SpringBootApplication @EnableScheduling
 public class Application {
   public static void main(String[] args) { SpringApplication.run(Application.class, args); }
 
@@ -23,7 +24,7 @@ public class Application {
       BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
       if (initializePassword) u.passwordHash = encoder.encode(pw);
       u.phone = p; u.role = "ADMIN";
-      if (email != null && !email.isBlank()) {
+      if (initializePassword && email != null && !email.isBlank()) {
         String normalized = email.trim().toLowerCase();
         users.findByEmailIgnoreCase(normalized).filter(other -> !other.id.equals(u.id)).ifPresent(other -> {
           throw new IllegalStateException("ADMIN_EMAIL è già associata a un altro account");

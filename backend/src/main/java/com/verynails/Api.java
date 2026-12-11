@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.*;
+import java.time.Duration;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -17,7 +18,7 @@ import static org.springframework.http.HttpStatus.*;
 @RestController @RequestMapping("/api")
 public class Api {
   public record Reg(String name, String phone, String email, String password) {}
-  public record Login(String phone, String password) {}
+  public record Login(String identifier, String phone, String password) {}
   public record PasswordForgot(String email) {}
   public record PasswordReset(String token, String password) {}
   public record PasswordChange(String currentPassword, String newPassword) {}
@@ -25,9 +26,10 @@ public class Api {
   public record Book(String serviceId, Map<String, Integer> extras, String start) {}
   public record UserView(Long id, String name, String phone, String email, String role, int stamps, int goal, int freeUsed, int totalVisits, boolean freeEligible) {}
   public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone) {}
+  public record CustomerProfileView(UserView customer, String notes, List<BookingView> bookings) {}
 
   private static final ZoneId ROME = ZoneId.of("Europe/Rome");
-  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final PasswordResetTokenRepo resetTokens; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier;
+  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final PasswordResetTokenRepo resetTokens; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier; private final AuthRateLimiter rateLimiter;
   @org.springframework.beans.factory.annotation.Value("${app.store.name}") private String storeName;
   @org.springframework.beans.factory.annotation.Value("${app.store.address}") private String storeAddress;
   @org.springframework.beans.factory.annotation.Value("${app.store.phone}") private String storePhone;
@@ -38,8 +40,8 @@ public class Api {
   private final BCryptPasswordEncoder enc = new BCryptPasswordEncoder();
   private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
 
-  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, PasswordResetTokenRepo resetTokens, Security sec, JdbcTemplate jdbc, Notifier notifier) {
-    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.resetTokens = resetTokens; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier;
+  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, PasswordResetTokenRepo resetTokens, Security sec, JdbcTemplate jdbc, Notifier notifier, AuthRateLimiter rateLimiter) {
+    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.resetTokens = resetTokens; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier; this.rateLimiter = rateLimiter;
   }
 
   private static ResponseStatusException err(HttpStatus s, String m) { return new ResponseStatusException(s, m); }
@@ -74,6 +76,7 @@ public class Api {
   // ---------- accesso ----------
   @PostMapping("/auth/register")
   public Map<String, Object> register(@RequestBody Reg r) {
+    rateLimiter.check("register", r == null ? "" : (r.phone() == null ? r.email() : phone(r.phone())), 5, Duration.ofHours(1), "Troppi tentativi di registrazione. Riprova tra un'ora.");
     if (r == null) throw err(BAD_REQUEST, "Inserisci i dati per creare l'account");
     String ph = phone(r.phone());
     if (r.name() == null || r.name().isBlank() || ph.length() < 6 || r.password() == null || r.password().length() < 10 || r.email() == null || !r.email().matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"))
@@ -87,8 +90,13 @@ public class Api {
 
   @PostMapping("/auth/login")
   public Map<String, Object> login(@RequestBody Login r) {
-    if (r == null) throw err(BAD_REQUEST, "Inserisci telefono e password");
-    AppUser u = users.findByPhone(phone(r.phone())).orElse(null);
+    if (r == null) throw err(BAD_REQUEST, "Inserisci telefono o email e password");
+    String rawIdentifier = r.identifier() == null ? r.phone() : r.identifier();
+    String identifier = rawIdentifier == null ? "" : rawIdentifier.trim();
+    rateLimiter.check("login", identifier.contains("@") ? identifier : phone(identifier), 10, Duration.ofMinutes(15), "Troppi tentativi. Riprova tra 15 minuti.");
+    AppUser u = identifier.contains("@")
+      ? users.findByEmailIgnoreCase(identifier).orElse(null)
+      : users.findByPhone(phone(identifier)).orElse(null);
     if (u == null || r.password() == null || !enc.matches(r.password(), u.passwordHash)) throw err(UNAUTHORIZED, "Telefono o password errati");
     return Map.of("token", sec.token(u), "user", view(u));
   }
@@ -96,6 +104,7 @@ public class Api {
   @PostMapping("/auth/password/forgot") @Transactional
   public Map<String, Boolean> forgotPassword(@RequestBody PasswordForgot request) {
     String email = request == null || request.email() == null ? "" : request.email().trim().toLowerCase();
+    rateLimiter.check("password-forgot", email, 3, Duration.ofMinutes(30), "Troppe richieste. Riprova tra 30 minuti.");
     LocalDateTime now = LocalDateTime.now(ROME);
     resetTokens.deleteByExpiresAtBefore(now);
     users.findByEmailIgnoreCase(email).ifPresent(u -> {
@@ -112,6 +121,7 @@ public class Api {
 
   @PostMapping("/auth/password/reset") @Transactional
   public Map<String, Boolean> resetPassword(@RequestBody PasswordReset request) {
+    rateLimiter.check("password-reset", request == null ? "" : request.token(), 8, Duration.ofHours(1), "Troppi tentativi. Richiedi un nuovo link di recupero.");
     if (request == null || request.password() == null || request.password().length() < 10)
       throw err(BAD_REQUEST, "La password deve avere almeno 10 caratteri");
     if (request.token() == null || request.token().isBlank()) throw err(BAD_REQUEST, "Link di recupero non valido o scaduto");
@@ -237,6 +247,31 @@ public class Api {
   public List<BookingView> agenda(@RequestAttribute("user") AppUser a, @RequestParam String date) {
     admin(a); LocalDate d = parseDate(date);
     return bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream().map(this::view).toList();
+  }
+
+  @GetMapping("/admin/customers")
+  public List<UserView> customers(@RequestAttribute("user") AppUser a, @RequestParam(defaultValue = "") String q) {
+    admin(a);
+    String term = q == null ? "" : q.trim().substring(0, Math.min(q.trim().length(), 100));
+    return users.searchClients(term, org.springframework.data.domain.PageRequest.of(0, 100)).stream().map(this::view).toList();
+  }
+
+  @GetMapping("/admin/customers/{id}")
+  public CustomerProfileView customer(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
+    admin(a);
+    AppUser customer = users.findById(id).filter(u -> "CLIENT".equals(u.role)).orElseThrow(() -> err(NOT_FOUND, "Cliente non trovato"));
+    List<BookingView> history = bookings.findByUserIdOrderByStartAtDesc(customer.id).stream().map(this::view).toList();
+    return new CustomerProfileView(view(customer), customer.adminNotes == null ? "" : customer.adminNotes, history);
+  }
+
+  @PutMapping("/admin/customers/{id}/notes")
+  public Map<String, Boolean> updateCustomerNotes(@RequestAttribute("user") AppUser a, @PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
+    admin(a);
+    AppUser customer = users.findById(id).filter(u -> "CLIENT".equals(u.role)).orElseThrow(() -> err(NOT_FOUND, "Cliente non trovato"));
+    String notes = body == null ? "" : body.getOrDefault("notes", "");
+    if (notes.length() > 4000) throw err(BAD_REQUEST, "Le note non possono superare 4000 caratteri");
+    customer.adminNotes = notes.trim(); users.save(customer);
+    return Map.of("ok", true);
   }
 
   @GetMapping("/admin/pending")

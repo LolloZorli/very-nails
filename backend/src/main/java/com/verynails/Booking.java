@@ -14,4 +14,6 @@ public class Booking {
   public int price;
   public boolean free;                // il servizio base è gratis (fidelity)
   public String status = "PENDING";   // PENDING (da confermare), BOOKED, DONE, CANCELLED, NOSHOW
+  public LocalDateTime reminderClaimedAt;
+  public LocalDateTime reminderSentAt;
 }

@@ -1,43 +1,140 @@
 # Very Nails
 
-Prenotazioni + fidelity card. Spring Boot 3 (Java 21) · React (Vite) · PostgreSQL su Neon · Render · GitHub Actions.
-Backend Spring Boot su Render Web Service Docker; frontend React/Vite su Render Static Site.
+Applicazione web installabile per gestire prenotazioni, agenda e fidelity card di Very Nails by Veronica Montorselli. L’interfaccia è pensata prima per smartphone iOS e Android e si adatta anche a tablet e computer.
 
-## Messa online
-1. **Neon**: crea un progetto e copia i dati di connessione. Se Neon mostra una URL come `postgresql://UTENTE:PASSWORD@HOST/NOME?sslmode=require`, imposta su Render:
-   - `DB_URL` = `jdbc:postgresql://HOST/NOME?sslmode=require` (aggiungi `jdbc:` e sostituisci `postgresql://` con `jdbc:postgresql://`)
-   - `DB_USER` = UTENTE
-   - `DB_PASSWORD` = PASSWORD
-2. **Render**: scegli *New → Blueprint* e collega il repository sulla branch `master`. Il Blueprint crea `very-nails-be` come Web Service Docker e `very-nails-fe` come Static Site. Inserisci i tre valori Neon, `ADMIN_PHONE` (almeno 6 cifre), `ADMIN_PASSWORD` (almeno 10 caratteri, password iniziale), `ADMIN_EMAIL` e l'origine frontend `FRONTEND_URL` quando richiesta.
-3. `APP_SECRET` viene generato automaticamente. Inserisci i contatti e le policy del negozio, incluso `PRIVACY_URL`, prima di pubblicare. Per notifiche e recupero password configura `MAIL_FROM` e `BREVO_API_KEY` (API HTTPS di Brevo, utilizzabile anche con il piano gratuito Render). Il backend supporta anche SMTP con `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME` e `MAIL_PASSWORD`, ma i Web Service gratuiti Render bloccano le porte SMTP 25, 465 e 587. Il backend è configurato a Francoforte; lo Static Site viene servito dalla CDN Render.
-4. Verifica che `FRONTEND_URL` nel backend corrisponda all'origine HTTPS effettiva assegnata allo Static Site, senza path o slash finale. Se il dominio non è ancora visibile quando il Blueprint lo richiede, aggiornalo nelle variabili del backend appena Render lo assegna e redeploya il backend. Serve per CORS e per i link di recupero password. `VITE_API_BASE_URL` è derivato automaticamente da Render dall'URL HTTPS pubblico del backend (`RENDER_EXTERNAL_URL`); non occorre copiarlo a mano.
-5. La CI verifica le push e le pull request verso `collaudo` e `master`. Render è collegato a `master` e usa `autoDeployTrigger: checksPass`: i servizi si aggiornano solo dopo il completamento positivo dei controlli GitHub. `collaudo` esegue i controlli ma non è una branch di deploy. Il backend risponde su `/api/catalog`.
+## Cosa può fare
 
-Al primo avvio, Flyway crea lo schema Neon. Se il database contiene già le tabelle create dalle versioni precedenti dell'app, Flyway le adotta al livello baseline 1 e applica le migrazioni successive per email, chiusure, recupero password e revoca delle sessioni al cambio password. Hibernate controlla lo schema senza modificarlo (`ddl-auto=validate`). Non cancellare `flyway_schema_history`.
+### Clienti
 
-## Provarla sul computer
-Backend: imposta `DB_URL`, `DB_USER`, `DB_PASSWORD`, `ADMIN_PHONE`, `ADMIN_PASSWORD`, `APP_SECRET` (almeno 32 caratteri casuali) e `FRONTEND_URL=http://localhost:5173`, poi esegui `cd backend && mvn spring-boot:run`.
-Frontend: `cd frontend && npm ci && npm run dev` (apre http://localhost:5173). In sviluppo Vite inoltra `/api` al backend su `http://localhost:8080`; non impostare `VITE_API_BASE_URL` in locale.
+- Creare un account con nome, telefono, email e password.
+- Accedere usando il **telefono oppure l’email** associata all’account e la password.
+- Consultare servizi, prezzi, durata e aggiunte disponibili.
+- Inviare una richiesta scegliendo giorno e orario disponibili.
+- Vedere lo stato delle proprie prenotazioni e annullare una richiesta o un appuntamento confermato.
+- Aggiungere al calendario del telefono un appuntamento confermato, con promemoria il giorno prima.
+- Consultare la fidelity card e cambiare email o password.
+- Richiedere il reset password tramite email.
+- Ricevere un promemoria email automatico circa 24 ore prima di un appuntamento confermato (se il servizio email è configurato).
 
-## Installarla come app (PWA)
-Apri il sito pubblicato da Chrome su Android o da Safari su iPhone e scegli **Installa app** / **Aggiungi alla schermata Home** dal menu di condivisione del browser. Very Nails si apre a schermo intero con la sua icona. Prenotazioni, login e agenda richiedono comunque una connessione internet.
+### Negozio
 
-## CI, sicurezza e deploy
-GitHub Actions esegue `mvn -B verify` con Java 21, `npm ci`, `npm test` e `npm run build` con Node 22, la build Docker del backend e le scansioni Gitleaks e Trivy (SARIF). Trivy blocca la pipeline per vulnerabilità HIGH/CRITICAL con fix disponibili; i risultati SARIF sono caricati in Code scanning. Per repository appartenenti a un'organizzazione, Gitleaks richiede anche il secret Actions `GITLEAKS_LICENSE`; per account personali non serve. Le pull request e le push a `collaudo` e `master` eseguono i controlli.
+- Accedere all’agenda amministrativa con telefono o email e password.
+- Confermare, modificare, completare o annullare le richieste.
+- Segnare un appuntamento come non presentato.
+- Chiudere e riaprire una giornata.
+- Aggiornare email e password dell’account.
+- Cercare clienti per nome, telefono o email, consultare lo storico e salvare note interne riservate al negozio.
 
-Render costruisce il backend dal `backend/Dockerfile` e il frontend come Static Site, pubblicando `frontend/dist`. Il workflow valida la build Docker ma non pubblica immagini GHCR: Render costruisce direttamente dai sorgenti. I deploy hook e i secret `RENDER_BE_DEPLOY_HOOK`/`RENDER_FE_DEPLOY_HOOK` non sono più usati e possono essere rimossi dalle Actions secrets. Render monitora i controlli GitHub e deploya i due servizi collegati a `master` solo quando passano (`checksPass`).
+Le prenotazioni inviate dalle clienti sono richieste: diventano confermate dopo l’azione del negozio in Agenda. L’app richiede una connessione internet; la PWA non offre prenotazioni o agenda offline.
 
-La URL API del backend viene passata al build statico tramite riferimento Blueprint a `RENDER_EXTERNAL_URL`, così resta HTTPS e segue il dominio Render effettivo. `FRONTEND_URL` resta da impostare manualmente sull'origine HTTPS del frontend: il backend la usa per CORS e per i link di recupero password. Se cambi dominio, aggiornala nel backend e sincronizza il Blueprint; la modifica a `VITE_API_BASE_URL` viene aggiornata al successivo sync e build del frontend.
+## Tecnologie
 
-In locale: `cd frontend && npm ci && npm test && npm run build` e `cd backend && mvn verify`.
+- Frontend: React 19 e Vite 8.
+- Backend: Java 21 e Spring Boot 4.2.
+- Database: PostgreSQL su Neon, con migrazioni Flyway.
+- Deploy: Render Static Site per il frontend e Docker Web Service per il backend.
+- CI e scansioni: GitHub Actions, Maven, npm, Gitleaks e Trivy.
 
-## Dove modificare
-- Le prenotazioni arrivano come **richieste**: Veronica le conferma (o cambia orario/durata) dalla sezione Agenda.
-- Le clienti inseriscono l'email per ricevere richiesta ricevuta, conferma e annullamento. Per l'invio su Render Free configura `BREVO_API_KEY` e `MAIL_FROM`; `ADMIN_EMAIL` riceve le nuove richieste. Se `BREVO_API_KEY` è impostata, il backend usa l'API HTTPS di Brevo; altrimenti usa SMTP se configurato.
-- Il recupero password invia un link monouso valido 30 minuti. Funziona dopo aver configurato l'invio email e l'URL frontend `FRONTEND_URL`.
-- Dati mostrati alle clienti e regola di cancellazione: `STORE_NAME`, `STORE_ADDRESS`, `STORE_PHONE`, `STORE_EMAIL`, `CANCELLATION_POLICY` e `PRIVACY_URL`. Inserisci l'URL della tua informativa privacy prima di pubblicare l'app.
-- Veronica può chiudere una giornata dalla sezione Agenda; le date chiuse non mostrano orari prenotabili. Gli orari settimanali e il listino restano definiti in `backend/src/main/java/com/verynails/Catalog.java`.
-- Le password nuove devono avere almeno 10 caratteri. Dalla scheda Account si possono cambiare email e password. Per recuperare la password serve accesso alla casella email associata all’account.
-- La password admin viene inizializzata da `ADMIN_PASSWORD` solo alla prima creazione/promozione dell'account; le modifiche successive restano salvate anche dopo un riavvio.
-- Prezzi, durate, orari (lun-ven: 9-13 e 14-18), soglia fidelity (5): `backend/src/main/java/com/verynails/Catalog.java`
-- Colori: `frontend/src/style.css` (variabili in cima)
+## Sviluppo locale
+
+Occorrono Node.js 22, npm, Java 21, Maven e accesso a un database PostgreSQL.
+
+1. Avvia il backend da `vn/backend` con queste variabili d’ambiente:
+
+   - `DB_URL`, `DB_USER`, `DB_PASSWORD`
+   - `ADMIN_PHONE`, `ADMIN_PASSWORD` (almeno 10 caratteri)
+   - `APP_SECRET` (almeno 32 caratteri casuali)
+   - `FRONTEND_URL=http://localhost:5173`
+
+2. Esegui `mvn spring-boot:run` nella cartella `backend`. Il backend ascolta sulla porta 8080, salvo diversa variabile `PORT`.
+3. In un altro terminale entra in `frontend`, esegui `npm ci` e poi `npm run dev`.
+4. Apri `http://localhost:5173`. Vite inoltra `/api` al backend locale.
+
+Per provare l’invio email in locale, configura anche `MAIL_FROM` e `BREVO_API_KEY` oppure le variabili SMTP descritte più avanti.
+
+## Pubblicazione su Render e Neon
+
+Il file `render.yaml` definisce i servizi Render. Per configurarli:
+
+1. Crea un database PostgreSQL su Neon. Copia URL, nome utente e password. Se Neon fornisce `postgresql://UTENTE:PASSWORD@HOST/NOME?sslmode=require`, usa:
+
+   - `DB_URL`: `jdbc:postgresql://HOST/NOME?sslmode=require`
+   - `DB_USER`: `UTENTE`
+   - `DB_PASSWORD`: `PASSWORD`
+
+2. Su Render scegli **New → Blueprint**, collega il repository e usa il branch `master`.
+3. Inserisci sul servizio `very-nails-be` le variabili elencate nella tabella qui sotto. `APP_SECRET` è generata dal Blueprint.
+4. Inserisci l’origine HTTPS assegnata al sito `very-nails-fe` in `FRONTEND_URL`, senza percorso né slash finale. Se il dominio frontend non è ancora disponibile durante la prima configurazione, aggiorna la variabile appena Render assegna l’URL e ridistribuisci il backend.
+5. Attendi che i controlli GitHub passino e che Render completi entrambi i deploy.
+
+### Variabili del backend
+
+| Variabile | Necessità | Uso |
+|---|---|---|
+| `DB_URL` | Obbligatoria | URL JDBC di Neon |
+| `DB_USER` | Obbligatoria | Utente PostgreSQL |
+| `DB_PASSWORD` | Obbligatoria | Password PostgreSQL |
+| `ADMIN_PHONE` | Obbligatoria | Numero iniziale dell’account amministrativo |
+| `ADMIN_PASSWORD` | Obbligatoria | Password iniziale, almeno 10 caratteri |
+| `ADMIN_EMAIL` | Raccomandata | Email iniziale dell’admin e destinatario delle nuove richieste |
+| `APP_SECRET` | Obbligatoria | Segreto HMAC; generato dal Blueprint |
+| `FRONTEND_URL` | Obbligatoria | Origine HTTPS frontend, usata per CORS e link di reset |
+| `BREVO_API_KEY` | Per email su Render Free | Chiave API Brevo, non la chiave SMTP |
+| `MAIL_FROM` | Per email | Indirizzo mittente verificato su Brevo |
+| `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` | Solo SMTP | Credenziali SMTP; su Render Free le porte 25, 465 e 587 in uscita sono bloccate |
+| `STORE_NAME`, `STORE_ADDRESS`, `STORE_PHONE`, `STORE_EMAIL` | Facoltative | Dati pubblici del negozio |
+| `CANCELLATION_POLICY`, `PRIVACY_URL` | Facoltative | Politica di cancellazione e link informativa privacy |
+
+Per Render Free è previsto l’invio tramite `BREVO_API_KEY`, che usa l’API HTTPS di Brevo. Se questa variabile è impostata, l’app usa l’API; altrimenti tenta SMTP se configurato. La chiave Brevo si crea da **Settings → SMTP & API → API keys**. Salvala soltanto nei segreti/variabili Render e non nel repository.
+
+`VITE_API_BASE_URL` sul servizio frontend è collegata nel Blueprint a `RENDER_EXTERNAL_URL` del backend. Non richiede una copia manuale.
+
+### Creazione e accesso admin
+
+Al primo avvio, il backend crea o promuove l’account corrispondente a `ADMIN_PHONE`. Usa `ADMIN_PHONE` e `ADMIN_PASSWORD` per il primo accesso; puoi poi entrare con telefono o email. La password e l’email impostate su Render sono iniziali: i successivi cambi dall’app restano salvati dopo un riavvio. Per cambiare l’email admin, usa la scheda Account.
+
+Le nuove clienti devono registrarsi con telefono ed email. Per gli accessi successivi si può usare uno dei due identificativi. Il reset password invia il link all’email dell’account.
+
+## Database e migrazioni
+
+Flyway applica automaticamente le migrazioni in `backend/src/main/resources/db/migration`. Le migrazioni già applicate non vanno modificate o cancellate; per cambiare lo schema si aggiunge una nuova migrazione `Vn__descrizione.sql`. Hibernate controlla lo schema con `ddl-auto=validate` senza modificarlo autonomamente. Non cancellare `flyway_schema_history`.
+
+La migrazione V5 aggiunge note amministrative, stato dei promemoria e contatori persistenti per limitare i tentativi di autenticazione. Il backend limita login (10 tentativi per identificativo ogni 15 minuti), reset richiesti (3 per email ogni 30 minuti), verifica dei token di reset (8 ogni ora) e registrazioni (5 per telefono ogni ora). Le soglie sono applicate lato server e condivise tra istanze tramite PostgreSQL.
+
+I promemoria automatici vengono controllati ogni 15 minuti e inviati nell’intervallo tra 23 e 24 ore prima dell’appuntamento confermato. Configura `BREVO_API_KEY` e `MAIL_FROM` oppure SMTP. Sul piano gratuito Render il processo può sospendersi quando inattivo: il controllo pianificato potrebbe quindi slittare o non partire all’ora prevista. Per puntualità garantita serve un servizio sempre attivo o uno scheduler esterno.
+
+## PWA su iPhone e Android
+
+- Android: apri il sito HTTPS in Chrome e scegli **Installa app** dal menu.
+- iPhone/iPad: apri il sito HTTPS in Safari, tocca **Condividi → Aggiungi alla schermata Home**.
+
+L’app si apre con la propria icona e usa le aree sicure dello schermo. Prenotazioni, login e agenda richiedono internet.
+
+## CI e deploy
+
+GitHub Actions esegue i controlli sulle push e pull request verso `collaudo` e `master`:
+
+- Backend: `mvn -B verify` con Java 21.
+- Frontend: `npm ci`, `npm test` e `npm run build` con Node 22.
+- Build dell’immagine Docker backend.
+- Scansione segreti Gitleaks e scansione filesystem Trivy; Trivy blocca la CI per vulnerabilità HIGH/CRITICAL con fix disponibili.
+
+`collaudo` esegue i controlli ma non pubblica servizi. Render osserva `master` e distribuisce frontend e backend quando i controlli sono verdi (`checksPass`). Render costruisce il backend da `backend/Dockerfile` e pubblica il risultato statico `frontend/dist`.
+
+## Struttura del repository
+
+```text
+backend/   API Spring Boot, sicurezza, email, migrazioni e test Java
+frontend/  App React, stili, PWA e test frontend
+render.yaml  Blueprint dei servizi Render
+```
+
+Catalogo, prezzi, durate, orari settimanali e soglia fidelity sono definiti in `backend/src/main/java/com/verynails/Catalog.java`. La palette e il layout responsive sono in `frontend/src/style.css`.
+
+## Possibili evoluzioni
+
+- **Spostamento appuntamento dalla cliente:** oggi la cliente può annullare e inviare una richiesta di spostamento tramite i contatti del negozio; il cambio non è ancora un flusso approvato direttamente dall’app.
+- **Promemoria SMS:** ora è disponibile il promemoria email automatico; SMS può essere aggiunto collegando un provider dedicato.
+- **Conferma email dell’indirizzo:** utile per ridurre errori di digitazione e rendere più affidabile il recupero password.
+- **Limite per indirizzo IP:** i tentativi sono già limitati per identificativo; un livello aggiuntivo per IP e un CAPTCHA adattivo possono proteggere meglio da attacchi distribuiti.
+- **Sessioni più protette:** valutare token brevi e cookie `HttpOnly` per ridurre l’esposizione del token oggi conservato nel browser.

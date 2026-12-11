@@ -14,4 +14,5 @@ public class AppUser {
   public int freeUsed;    // trattamenti gratis già usati
   public int totalVisits;
   public int authVersion; // invalida i token precedenti al cambio/reset password
+  @Column(columnDefinition = "text") public String adminNotes = "";
 }
