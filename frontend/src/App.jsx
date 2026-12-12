@@ -33,6 +33,18 @@ const addToCalendar = booking => {
 
 const Brand = () => <div className="brand"><img src="/verynails-logo.jpeg" alt="" /><div><strong>Very Nails</strong><span>by Veronica Montorselli</span></div></div>
 
+function NavIcon({ name }) {
+  const paths = {
+    agenda: <><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M16 3v4M8 3v4M3 10h18" /></>,
+    customers: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,
+    account: <><circle cx="12" cy="8" r="4" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
+    book: <><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" /></>,
+    mine: <><rect x="4" y="4" width="16" height="17" rx="3" /><path d="M8 2v4M16 2v4M4 9h16M8 13h3M8 17h7" /></>,
+    card: <><path d="M20 12v8H4v-8M2 7h20v5H2zM12 7v13" /><path d="M12 7H7.5a2.5 2.5 0 1 1 2.3-3.5L12 7Zm0 0h4.5a2.5 2.5 0 1 0-2.3-3.5L12 7Z" /></>,
+  }
+  return <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
+}
+
 function Auth({ onDone }) {
   const [reg, setReg] = useState(false), [forgot, setForgot] = useState(false), [f, setF] = useState({ name: '', phone: '', identifier: '', email: '', password: '' }), [err, setErr] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
@@ -52,12 +64,12 @@ function Auth({ onDone }) {
   return <main className="auth-main"><Brand />
     <h2>{forgot ? 'Recupera la password' : reg ? 'Crea il tuo account' : 'Accedi'}</h2>
     {reg && <><label htmlFor="auth-name">Nome e cognome</label><input id="auth-name" autoComplete="name" placeholder="Es. Maria Rossi" value={f.name} onChange={set('name')} /></>}
-    {!forgot && <><label htmlFor="auth-identifier">{reg ? 'Telefono' : 'Telefono o email'}</label><input id="auth-identifier" type="text" inputMode={reg ? 'tel' : 'email'} autoComplete={reg ? 'tel' : 'username'} autoCapitalize="none" autoCorrect="off" spellCheck="false" placeholder={reg ? 'Il tuo numero di telefono' : 'Inserisci telefono o email'} value={reg ? f.phone : f.identifier} onChange={e => setF({ ...f, [reg ? 'phone' : 'identifier']: e.target.value })} onKeyDown={e => e.key === 'Enter' && go()} />{!reg && <p className="field-hint">Puoi usare il numero con cui ti sei registrata oppure la tua email.</p>}</>}
+    {!forgot && <><label htmlFor="auth-identifier">{reg ? 'Telefono' : 'Telefono o email'}</label><input id="auth-identifier" type="text" inputMode={reg ? 'tel' : 'text'} autoComplete={reg ? 'tel' : 'username'} autoCapitalize="none" autoCorrect="off" spellCheck="false" placeholder={reg ? 'Il tuo numero di telefono' : 'Inserisci telefono o email'} value={reg ? f.phone : f.identifier} onChange={e => setF({ ...f, [reg ? 'phone' : 'identifier']: e.target.value })} onKeyDown={e => e.key === 'Enter' && go()} /></>}
     {(reg || forgot) && <><label htmlFor="auth-email">Email</label><input id="auth-email" type="email" autoComplete="email" inputMode="email" placeholder={reg ? 'La tua email per le comunicazioni' : 'L’email associata all’account'} value={f.email} onChange={set('email')} onKeyDown={e => e.key === 'Enter' && go()} /></>}
     {!forgot && <><label htmlFor="auth-password">Password</label><input id="auth-password" type="password" autoComplete={reg ? 'new-password' : 'current-password'} placeholder={reg ? 'Almeno 10 caratteri' : 'La tua password'} value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} /></>}
     {err && <div className="err">{err}</div>}
-    {notice && <p className="mu">{notice}</p>}
-    <button style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{forgot ? 'Invia link di recupero' : reg ? 'Registrati' : 'Entra'}</button>
+    {notice && <p className="notice" role="status">{notice}</p>}
+    <button type="button" style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{busy ? 'Attendi…' : forgot ? 'Invia link di recupero' : reg ? 'Crea account' : 'Accedi'}</button>
     {!reg && !forgot && <p className="mu" style={{ textAlign: 'center' }}><a href="#" onClick={e => { e.preventDefault(); setForgot(true); setErr(''); setNotice('') }}>Password dimenticata?</a></p>}
     <p className="mu" style={{ textAlign: 'center' }}>
       {forgot ? 'Ti ricordi la password?' : reg ? 'Hai già un account?' : 'Prima volta qui?'}{' '}
@@ -84,13 +96,18 @@ function PasswordReset({ token, onDone }) {
 }
 
 function Book({ cat, user, done }) {
-  const [sid, setSid] = useState(null), [ex, setEx] = useState({}), [date, setDate] = useState(today()), [slots, setSlots] = useState([]), [slot, setSlot] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const [sid, setSid] = useState(null), [step, setStep] = useState(1), [ex, setEx] = useState({}), [date, setDate] = useState(today()), [slots, setSlots] = useState([]), [slotsBusy, setSlotsBusy] = useState(false), [slotsError, setSlotsError] = useState(''), [slot, setSlot] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   const svc = cat.services.find(s => s.id === sid)
   let m = svc?.minutes || 0, p = svc?.price || 0
   for (const x of cat.extras) { const q = ex[x.id] || 0; m += x.minutes * q; p += x.price * q }
   if (svc) m = Math.min(m, svc.id.startsWith('ric') ? 120 : svc.id.startsWith('rit') ? 80 : 999)
   const free = svc && canUseFreeTreatment(user), total = free ? p - svc.price : p
-  const load = useCallback(() => { if (svc) api(`/slots?date=${date}&minutes=${m}`).then(setSlots).catch(() => setSlots([])) }, [sid, date, m])
+  const load = useCallback(() => {
+    if (!svc) return
+    setSlotsBusy(true)
+    setSlotsError('')
+    api(`/slots?date=${date}&minutes=${m}`).then(setSlots).catch(e => { setSlots([]); setSlotsError(e.message) }).finally(() => setSlotsBusy(false))
+  }, [sid, date, m])
   useEffect(() => { setSlot(null); load() }, [load])
   const go = async () => {
     setBusy(true); setErr('')
@@ -99,43 +116,51 @@ function Book({ cat, user, done }) {
     setBusy(false)
   }
   const bump = (x, d) => setEx({ ...ex, [x.id]: Math.max(0, Math.min(x.maxQty, (ex[x.id] || 0) + d)) })
-  return <main className="booking-layout"><Brand /><div className="page-intro"><span className="eyebrow">PRENOTAZIONE ONLINE</span><h2>Prenota il tuo trattamento</h2><p className="mu">Scegli il servizio, aggiungi eventuali extra e seleziona il giorno e l’orario che preferisci.</p></div>
-    {free && <div className="sum">🎁 Hai completato la tessera: il tuo prossimo trattamento è <b>gratis</b>.</div>}
-    <div className="step-title"><span className="step-number">1</span><div><h3>Scegli il servizio</h3><p className="mu">Tocca una voce per selezionarla.</p></div></div>
-    <div className="service-grid">{['Ricostruzione', 'Ritocco mensile', 'Altri servizi'].map(g => <section className="service-group" key={g}>
-      <h3>{g}</h3>
-      {cat.services.filter(s => s.group === g).map(s => <button key={s.id} aria-pressed={sid === s.id} className={'opt' + (sid === s.id ? ' on' : '')} onClick={() => setSid(s.id)}>
-        <span><b>{s.name}</b><br /><span className="mu">{[s.note, dur(s.minutes)].filter(Boolean).join(' · ')}</span></span><span className="price">{eur(s.price)}</span></button>)}
-    </section>)}</div>
-    {svc && <>
-      <section className="booking-section"><div className="step-title"><span className="step-number">2</span><div><h3>Personalizza</h3><p className="mu">Aggiungi eventuali extra al trattamento.</p></div></div>
+  return <main className="booking-layout"><Brand /><div className="page-intro"><span className="eyebrow">PRENOTAZIONE ONLINE</span><h2>Ciao {user.name.split(' ')[0]}, cosa facciamo?</h2><p className="mu">Completa questi tre passaggi: al resto pensiamo noi.</p></div>
+    {free && <div className="sum gift-banner"><span aria-hidden="true">✦</span><div><b>Il tuo prossimo trattamento è in omaggio</b><div className="mu">Hai completato la tessera fidelity.</div></div></div>}
+    <ol className="booking-progress" aria-label="Passaggi della prenotazione">{['Trattamento', 'Extra', 'Giorno e ora'].map((label, index) => <li className={step === index + 1 ? 'current' : step > index + 1 ? 'complete' : ''} key={label}><span>{step > index + 1 ? '✓' : index + 1}</span><b>{label}</b></li>)}</ol>
+    {step === 1 && <>
+      <div className="step-title"><div><h3>Scegli il trattamento</h3><p className="mu">Seleziona quello che preferisci.</p></div></div>
+      <div className="service-grid">{['Ricostruzione', 'Ritocco mensile', 'Altri servizi'].map(g => <section className="service-group" key={g}>
+        <h3>{g}</h3>
+        {cat.services.filter(s => s.group === g).map(s => <button type="button" key={s.id} aria-pressed={sid === s.id} className={'opt' + (sid === s.id ? ' on' : '')} onClick={() => { setSid(s.id); setErr('') }}>
+          <span><b>{s.name}</b><br /><span className="mu">{[s.note, dur(s.minutes)].filter(Boolean).join(' · ')}</span></span><span className="price">{eur(s.price)}</span></button>)}
+      </section>)}</div>
+      <div className="booking-next"><span className="mu">{svc ? `${svc.name} · da ${eur(svc.price)}` : 'Scegli un trattamento per continuare'}</span><button disabled={!svc} onClick={() => setStep(2)}>Continua <span aria-hidden="true">→</span></button></div>
+    </>}
+    {step === 2 && svc && <>
+      <section className="booking-section"><div className="step-title"><div><h3>Vuoi aggiungere qualcosa?</h3><p className="mu">Gli extra sono facoltativi.</p></div></div>
       {cat.extras.map(x => <div className="card row extra-row" key={x.id}>
         <span><b>{x.name}</b><br /><span className="mu">{[x.note, x.price ? '+' + eur(x.price) : '', '+' + x.minutes + ' min'].filter(Boolean).join(' · ')}</span></span>
-        {x.price === 0 && x.note?.toLowerCase().includes('prezzo da definire') ? <span className="mu">Non prenotabile online</span> : x.maxQty === 1 ? <button className={ex[x.id] ? '' : 'o'} onClick={() => bump(x, ex[x.id] ? -1 : 1)}>{ex[x.id] ? 'Aggiunta' : 'Aggiungi'}</button>
-          : <span className="qty"><button className="o" onClick={() => bump(x, -1)}>−</button>{ex[x.id] || 0}<button className="o" onClick={() => bump(x, 1)}>+</button></span>}
+        {x.price === 0 && x.note?.toLowerCase().includes('prezzo da definire') ? <span className="mu">Da concordare in negozio</span> : x.maxQty === 1 ? <button type="button" aria-pressed={!!ex[x.id]} className={ex[x.id] ? '' : 'o'} onClick={() => bump(x, ex[x.id] ? -1 : 1)}>{ex[x.id] ? 'Aggiunto ✓' : 'Aggiungi'}</button>
+          : <span className="qty"><button type="button" className="o" aria-label={`Rimuovi ${x.name}`} onClick={() => bump(x, -1)}>−</button><span aria-live="polite">{ex[x.id] || 0}</span><button type="button" className="o" aria-label={`Aggiungi ${x.name}`} onClick={() => bump(x, 1)}>+</button></span>}
       </div>)}
-      </section><section className="booking-section"><div className="step-title"><span className="step-number">3</span><div><h3>Scegli giorno e ora</h3><p className="mu">Gli orari disponibili si aggiornano in base al servizio.</p></div></div>
-      <input type="date" min={today()} value={date} onChange={e => setDate(e.target.value)} />
-      <div className="slots">{slots.length ? slots.map(s => <button key={s} className={slot === s ? 'on' : ''} onClick={() => setSlot(s)}>{s}</button>)
-        : <span className="mu">Nessun orario libero in questo giorno (sabato e domenica chiuso).</span>}</div>
-      <div className="sum"><div className="mu">Durata indicativa {dur(m)}</div><div className="t">{eur(total)}{free ? ' · servizio gratis' : ''}</div>
-        <div className="mu">Veronica riceve la richiesta e la conferma: se serve più tempo, ti avvisa e può cambiare l’orario.</div></div>
-      {err && <div className="err">{err}</div>}
-      <button style={{ width: '100%' }} disabled={!slot || busy} onClick={go}>Invia richiesta</button>
+      </section><div className="choice-total"><div><b>Il tuo trattamento</b><span>{dur(m)}{free ? ' · servizio base omaggio' : ''}</span></div><strong>{eur(total)}</strong></div><div className="booking-next"><button className="o" onClick={() => setStep(1)}>← Indietro</button><button onClick={() => setStep(3)}>Scegli giorno e ora →</button></div>
+    </>}
+    {step === 3 && svc && <>
+      <section className="booking-section"><div className="step-title"><div><h3>Quando ti fa comodo?</h3><p className="mu">Gli orari si aggiornano in base al trattamento scelto.</p></div></div>
+      <label htmlFor="booking-date">Giorno dell’appuntamento</label><input id="booking-date" type="date" min={today()} value={date} onChange={e => { setDate(e.target.value); setSlot(null); setErr('') }} />
+      <div className="slots" aria-label="Orari disponibili">{slotsBusy ? <p className="mu slots-message"><span className="spinner" /> Cerco gli orari disponibili…</p> : slotsError ? <div className="slots-message slots-error"><span>{slotsError}</span><button type="button" className="o" onClick={load}>Riprova</button></div> : slots.length ? slots.map(s => <button type="button" key={s} aria-pressed={slot === s} className={slot === s ? 'on' : ''} onClick={() => { setSlot(s); setErr('') }}>{s}</button>)
+        : <p className="mu slots-message">Non ci sono orari liberi in questa giornata. Prova con un’altra data.</p>}</div>
+      <div className="booking-summary"><div><span className="eyebrow">RIEPILOGO</span><b>{svc.name}{free ? ' · omaggio' : ''}</b><span>{date.split('-').reverse().join('/')} {slot ? `alle ${slot}` : '· scegli un orario'}</span><span>{dur(m)} · {eur(total)}</span></div><button disabled={!slot || busy || slotsBusy} onClick={go}>{busy ? 'Invio…' : 'Invia richiesta'}</button></div>
+      <p className="mu booking-reassurance">La richiesta diventa confermata quando il negozio accetta l’orario. Se serve, Veronica ti contatterà per concordare una modifica.</p>
+      {err && <div className="err" role="alert">{err}</div>}
+      <button className="o" onClick={() => setStep(2)}>← Modifica trattamento o extra</button>
       </section>
     </>}
   </main>
 }
 
-function Mine({ refresh, store }) {
-  const [list, setList] = useState(null)
-  const load = () => api('/bookings/mine').then(setList)
+function Mine({ refresh, store, onBook }) {
+  const [list, setList] = useState(null), [error, setError] = useState('')
+  const load = () => { setError(''); api('/bookings/mine').then(setList).catch(e => setError(e.message)) }
   useEffect(() => { load() }, [])
-  const cancel = async id => { if (confirm('Annullare la prenotazione?')) { await api('/bookings/' + id, { method: 'DELETE' }); load(); refresh() } }
+  const cancel = async id => { if (confirm('Annullare la prenotazione?')) { try { await api('/bookings/' + id, { method: 'DELETE' }); load(); refresh() } catch (e) { setError(e.message) } } }
   const upcoming = list?.filter(b => ['PENDING', 'BOOKED'].includes(b.status) && new Date(b.start) >= new Date()).sort((a, b) => new Date(a.start) - new Date(b.start))[0]
   return <main><Brand /><p className="eyebrow">IL TUO SPAZIO</p><h2>Le mie prenotazioni</h2>
     {upcoming && <section className="upcoming"><span className="upcoming-kicker">IL PROSSIMO APPUNTAMENTO</span><h3>{upcoming.service}</h3><p>{when(upcoming.start)}</p><span className="badge">{STATUS[upcoming.status]}</span><div className="row upcoming-actions"><button onClick={() => addToCalendar(upcoming)}>＋ Aggiungi al calendario</button>{(store?.phone || store?.email) && <button className="o" onClick={() => { const phone = store?.phone?.replace(/[^0-9+]/g, ''); const message = encodeURIComponent(`Ciao Veronica, vorrei chiedere di spostare il mio appuntamento del ${when(upcoming.start)} (${upcoming.service}).`); if (phone) window.open(`https://wa.me/${phone.replace(/^\+/, '')}?text=${message}`, '_blank', 'noopener,noreferrer'); else window.location.href = `mailto:${store.email}?subject=${encodeURIComponent('Richiesta spostamento appuntamento')}&body=${message}` }}>Chiedi di spostarlo</button>}</div><p className="mu">Il promemoria viene salvato nel calendario del tuo telefono.</p></section>}
-    {!list ? <p className="mu">Caricamento…</p> : !list.length ? <p className="mu">Non hai ancora prenotazioni.</p> :
+    {error && <div className="inline-error" role="alert"><span>{error}</span><button className="o" onClick={load}>Riprova</button></div>}
+    {!list && !error ? <div className="loading-card"><span className="spinner" />Sto caricando le tue prenotazioni…</div> : list && !list.length ? <div className="empty-state"><span className="empty-icon">✦</span><h3>Ancora nessun appuntamento</h3><p className="mu">Quando prenoti, troverai qui tutti i dettagli.</p><button onClick={onBook}>Prenota un trattamento</button></div> : list &&
       list.map(b => <div className="card" key={b.id}>
         <div className="row"><h3>{b.service}</h3><span className="badge">{STATUS[b.status]}</span></div>
         <div>{when(b.start)}</div>{b.extras && <div className="mu">{b.extras}</div>}
@@ -179,8 +204,8 @@ function StoreInfo({ info }) {
 }
 
 function Agenda() {
-  const [date, setDate] = useState(today()), [list, setList] = useState(null), [pend, setPend] = useState([]), [ed, setEd] = useState(null), [closures, setClosures] = useState([])
-  const load = () => { api('/admin/agenda?date=' + date).then(setList); api('/admin/pending').then(setPend); api('/admin/closures').then(setClosures) }
+  const [date, setDate] = useState(today()), [list, setList] = useState(null), [pend, setPend] = useState([]), [ed, setEd] = useState(null), [closures, setClosures] = useState([]), [error, setError] = useState('')
+  const load = () => { setError(''); setList(null); setPend([]); setClosures([]); Promise.all([api('/admin/agenda?date=' + date), api('/admin/pending'), api('/admin/closures')]).then(([agenda, pending, closed]) => { setList(agenda); setPend(pending); setClosures(closed) }).catch(e => setError(e.message)) }
   useEffect(() => { load() }, [date])
   const call = async (id, a, body) => { try { await api(`/admin/bookings/${id}/${a}`, { method: 'POST', body: body || {} }); setEd(null) } catch (e) { alert(e.message) } load() }
   const rej = id => confirm('Rifiutare / annullare?') && api('/bookings/' + id, { method: 'DELETE' }).then(load)
@@ -204,19 +229,20 @@ function Agenda() {
       <button className="o" onClick={() => rej(b.id)}>{b.status === 'PENDING' ? 'Rifiuta' : 'Annulla'}</button></div>}
   </div>
   return <main><Brand />
+    {error && <div className="inline-error" role="alert"><span>{error}</span><button className="o" onClick={load}>Ricarica</button></div>}
     {pend.length > 0 && <><h2>Da confermare ({pend.length})</h2>{pend.map(Item)}</>}
     <h2>Agenda</h2>
     <input type="date" value={date} onChange={e => setDate(e.target.value)} />
     <button className="o" onClick={toggleClosure}>{isClosed ? 'Riapri questa giornata' : 'Segna come giornata di chiusura'}</button>
     {isClosed && <div className="sum">Giornata chiusa · {closures.find(c => c.date === date)?.note}</div>}
-    {!list ? <p className="mu">Caricamento…</p> : !list.filter(b => b.status !== 'PENDING').length ? <p className="mu">Nessun appuntamento confermato.</p> : list.filter(b => b.status !== 'PENDING').map(Item)}
+    {!list && !error ? <div className="loading-card"><span className="spinner" />Carico l’agenda…</div> : list && !list.filter(b => b.status !== 'PENDING').length ? <div className="empty-state compact-empty"><h3>Giornata libera</h3><p className="mu">Non ci sono appuntamenti confermati per questa data.</p></div> : list?.filter(b => b.status !== 'PENDING').map(Item)}
   </main>
 }
 
 function Customers() {
   const [query, setQuery] = useState(''), [results, setResults] = useState([]), [selected, setSelected] = useState(null), [notes, setNotes] = useState(''), [message, setMessage] = useState(''), [busy, setBusy] = useState(false)
   const search = async value => {
-    setBusy(true); setMessage('')
+    setBusy(true); setMessage(''); setSelected(null); setNotes(''); setResults([])
     try { setResults(await api('/admin/customers?q=' + encodeURIComponent(value))); }
     catch (e) { setMessage(e.message) }
     setBusy(false)
@@ -249,19 +275,23 @@ function Customers() {
 }
 
 export default function App() {
-  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [store, setStore] = useState(null), [down, setDown] = useState(false), [tab, setTab] = useState('book'), [resetToken, setResetToken] = useState(() => {
+  const [user, setUser] = useState(null), [ready, setReady] = useState(!tk()), [cat, setCat] = useState(null), [store, setStore] = useState(null), [down, setDown] = useState(false), [bootMessage, setBootMessage] = useState(''), [tab, setTab] = useState('book'), [resetToken, setResetToken] = useState(() => {
     const url = new URL(window.location.href), token = url.searchParams.get('reset')
     if (token) { url.searchParams.delete('reset'); window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`) }
     return token
   })
   const refresh = useCallback(() => api('/me').then(setUser).catch(() => {}), [])
-  useEffect(() => {
-    api('/catalog').then(setCat).catch(() => setDown(true))
-    api('/store').then(setStore).catch(() => {})
-    if (tk()) api('/me').then(setUser).catch(() => localStorage.removeItem('tk')).finally(() => setReady(true))
+  const loadCatalog = useCallback(async () => {
+    setDown(false); setBootMessage('')
+    try { setCat(await api('/catalog')); api('/store').then(setStore).catch(() => {}) }
+    catch (e) { setDown(true); setBootMessage(e.message) }
   }, [])
-  if (down) return <div className="center">Il server si sta avviando.<br />Riprova tra qualche secondo.</div>
-  if (!ready || !cat) return <div className="center">Very Nails…</div>
+  useEffect(() => {
+    loadCatalog()
+    if (tk()) api('/me').then(setUser).catch(() => localStorage.removeItem('tk')).finally(() => setReady(true))
+  }, [loadCatalog])
+  if (down) return <main className="auth-main connection-state"><Brand /><span className="eyebrow">CONNESSIONE</span><h2>Non riesco a raggiungere il servizio</h2><p className="mu">Controlla la connessione oppure riprova tra qualche secondo.</p>{bootMessage && <p className="mu">{bootMessage}</p>}<button onClick={loadCatalog}>Riprova</button></main>
+  if (!ready || !cat) return <div className="center"><span className="spinner" /><span>Sto preparando Very Nails…</span></div>
   if (resetToken) return <><PasswordReset token={resetToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setResetToken(null) }} /><StoreInfo info={store} /></>
   if (!user) return <><Auth onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
   const admin = user.role === 'ADMIN'
@@ -269,12 +299,12 @@ export default function App() {
   const logout = () => { localStorage.removeItem('tk'); setUser(null); setTab('book') }
   return <>
     {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}
-    {tab === 'mine' && <Mine refresh={refresh} store={store} />}
+    {tab === 'mine' && <Mine refresh={refresh} store={store} onBook={() => setTab('book')} />}
     {tab === 'card' && <Card user={user} />}
     {tab === 'agenda' && <Agenda />}
     {tab === 'customers' && <Customers />}
     {tab === 'account' && <Account user={user} refresh={refresh} onLogout={logout} />}
     <StoreInfo info={store} />
-    <nav aria-label="Navigazione principale">{tabs.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} className={tab === k ? 'on' : ''} onClick={() => { refresh(); setTab(k) }}>{l}</button>)}</nav>
+    <nav aria-label="Navigazione principale">{tabs.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}><NavIcon name={k} /><span>{l}</span></button>)}</nav>
   </>
 }
