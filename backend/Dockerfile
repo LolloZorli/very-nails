@@ -1,9 +1,17 @@
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY pom.xml ./
-RUN mvn -B -q dependency:go-offline
+RUN for attempt in 1 2 3 4 5; do \
+      mvn -B -ntp dependency:go-offline && break; \
+      if [ "$attempt" -eq 5 ]; then exit 1; fi; \
+      sleep $((attempt * 10)); \
+    done
 COPY src ./src
-RUN mvn -B -q -DskipTests package
+RUN for attempt in 1 2 3 4 5; do \
+      mvn -B -ntp -DskipTests package && break; \
+      if [ "$attempt" -eq 5 ]; then exit 1; fi; \
+      sleep $((attempt * 10)); \
+    done
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
