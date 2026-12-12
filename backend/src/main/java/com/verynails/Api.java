@@ -22,14 +22,19 @@ public class Api {
   public record PasswordForgot(String email) {}
   public record PasswordReset(String token, String password) {}
   public record PasswordChange(String currentPassword, String newPassword) {}
+  public record AccountDelete(String currentPassword) {}
   public record Edit(String start, Integer minutes) {}
   public record Book(String serviceId, Map<String, Integer> extras, String start) {}
+  public record Reschedule(String start) {}
   public record UserView(Long id, String name, String phone, String email, String role, int stamps, int goal, int freeUsed, int totalVisits, boolean freeEligible) {}
-  public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone) {}
+  public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone, String rescheduleStatus, String requestedStart) {}
   public record CustomerProfileView(UserView customer, String notes, List<BookingView> bookings) {}
+  public record RescheduleView(Long id, Long bookingId, String customer, String phone, String service, String currentStart, String requestedStart) {}
+  public record ServiceReport(String service, long appointments, int revenue) {}
+  public record ReportView(String from, String to, long total, long confirmed, long completed, long pending, long cancelled, long noShow, long free, int revenue, long averageTicket, List<ServiceReport> services) {}
 
   private static final ZoneId ROME = ZoneId.of("Europe/Rome");
-  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final PasswordResetTokenRepo resetTokens; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier; private final AuthRateLimiter rateLimiter;
+  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final PasswordResetTokenRepo resetTokens; private final RescheduleRequestRepo rescheduleRequests; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier; private final AuthRateLimiter rateLimiter;
   @org.springframework.beans.factory.annotation.Value("${app.store.name}") private String storeName;
   @org.springframework.beans.factory.annotation.Value("${app.store.address}") private String storeAddress;
   @org.springframework.beans.factory.annotation.Value("${app.store.phone}") private String storePhone;
@@ -40,8 +45,8 @@ public class Api {
   private final BCryptPasswordEncoder enc = new BCryptPasswordEncoder();
   private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
 
-  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, PasswordResetTokenRepo resetTokens, Security sec, JdbcTemplate jdbc, Notifier notifier, AuthRateLimiter rateLimiter) {
-    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.resetTokens = resetTokens; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier; this.rateLimiter = rateLimiter;
+  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, PasswordResetTokenRepo resetTokens, RescheduleRequestRepo rescheduleRequests, Security sec, JdbcTemplate jdbc, Notifier notifier, AuthRateLimiter rateLimiter) {
+    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.resetTokens = resetTokens; this.rescheduleRequests = rescheduleRequests; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier; this.rateLimiter = rateLimiter;
   }
 
   private static ResponseStatusException err(HttpStatus s, String m) { return new ResponseStatusException(s, m); }
@@ -64,13 +69,15 @@ public class Api {
 
   private BookingView view(Booking b) {
     AppUser c = users.findById(b.userId).orElse(null);
+    RescheduleRequest request = rescheduleRequests.findFirstByBookingIdAndStatusOrderByCreatedAtDesc(b.id, "PENDING").orElse(null);
     Item s = Catalog.find(Catalog.SERVICES, b.serviceId);
     String ex = Arrays.stream(b.extras.split(",")).filter(x -> !x.isBlank()).map(x -> {
       String[] p = x.split(":"); Item i = Catalog.find(Catalog.EXTRAS, p[0]);
       return (i == null ? p[0] : i.name()) + (p[1].equals("1") ? "" : " ×" + p[1]);
     }).collect(Collectors.joining(", "));
     return new BookingView(b.id, s == null ? b.serviceId : s.name(), ex, b.startAt.atZone(ROME).toOffsetDateTime().toString(), b.startAt.plusMinutes(b.minutes).atZone(ROME).toOffsetDateTime().toString(), b.minutes, b.price, b.free, b.status,
-      c == null ? "" : c.name, c == null ? "" : c.phone);
+      c == null ? "" : c.name, c == null ? "" : c.phone, request == null ? "NONE" : request.status,
+      request == null ? "" : request.requestedStartAt.atZone(ROME).toOffsetDateTime().toString());
   }
 
   // ---------- accesso ----------
@@ -162,6 +169,31 @@ public class Api {
     u.email = email; return view(users.save(u));
   }
 
+  @GetMapping("/me/export") @Transactional(readOnly = true)
+  public Map<String, Object> exportMyData(@RequestAttribute("user") AppUser u) {
+    List<BookingView> history = bookings.findByUserIdOrderByStartAtDesc(u.id).stream().map(this::view).toList();
+    return Map.of("createdAt", LocalDateTime.now(ROME).toString(), "profile", view(u), "bookings", history,
+      "notesAssociatedWithProfile", u.adminNotes == null ? "" : u.adminNotes);
+  }
+
+  @DeleteMapping("/me") @Transactional
+  public Map<String, Boolean> deleteMyAccount(@RequestAttribute("user") AppUser u, @RequestBody AccountDelete request) {
+    if (!"CLIENT".equals(u.role)) throw err(FORBIDDEN, "Per cancellare l’account amministrativo contatta il supporto del negozio.");
+    if (request == null || request.currentPassword() == null || !enc.matches(request.currentPassword(), u.passwordHash))
+      throw err(UNAUTHORIZED, "La password non è corretta");
+    if (bookings.existsByUserIdAndStatusInAndStartAtAfter(u.id, List.of("PENDING", "BOOKED"), LocalDateTime.now(ROME)))
+      throw err(CONFLICT, "Prima annulla gli appuntamenti futuri in attesa o confermati, poi potrai cancellare l’account.");
+
+    resetTokens.deleteByUserId(u.id);
+    rescheduleRequests.deleteByUserId(u.id);
+    rateLimiter.clear("login", u.phone);
+    rateLimiter.clear("login", u.email);
+    rateLimiter.clear("password-forgot", u.email);
+    rateLimiter.clear("register", u.phone);
+    users.delete(u);
+    return Map.of("ok", true);
+  }
+
   @GetMapping("/store")
   public Map<String, String> store() {
     return Map.of("name", storeName, "address", storeAddress, "phone", storePhone, "email", storeEmail, "cancellation", cancellationPolicy, "privacy", privacyUrl);
@@ -231,12 +263,54 @@ public class Api {
     return bookings.findByUserIdOrderByStartAtDesc(u.id).stream().map(this::view).toList();
   }
 
+  @PostMapping("/bookings/{id}/reschedule") @Transactional
+  public Map<String, Boolean> requestReschedule(@RequestAttribute("user") AppUser u, @PathVariable Long id, @RequestBody Reschedule body) {
+    lockBookingWrites();
+    Booking booking = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
+    if (!booking.userId.equals(u.id)) throw err(FORBIDDEN, "Non consentito");
+    if (!"BOOKED".equals(booking.status) || !booking.startAt.isAfter(LocalDateTime.now(ROME)))
+      throw err(CONFLICT, "Puoi proporre uno spostamento solo per un appuntamento futuro confermato.");
+    if (rescheduleRequests.existsByBookingIdAndStatus(id, "PENDING"))
+      throw err(CONFLICT, "Hai già una proposta in attesa di risposta per questo appuntamento.");
+    if (body == null || body.start() == null) throw err(BAD_REQUEST, "Scegli una nuova data e un nuovo orario");
+    LocalDateTime requested;
+    try { requested = LocalDateTime.parse(body.start()); }
+    catch (RuntimeException e) { throw err(BAD_REQUEST, "Data non valida"); }
+    if (!requested.isAfter(LocalDateTime.now(ROME)) || requested.equals(booking.startAt))
+      throw err(BAD_REQUEST, "Scegli un orario futuro diverso da quello attuale");
+    if (!freeSlots(requested.toLocalDate(), booking.minutes, booking.id).contains(requested.toLocalTime().toString()))
+      throw err(CONFLICT, "L’orario proposto non è disponibile. Scegline un altro.");
+
+    RescheduleRequest proposal = new RescheduleRequest();
+    proposal.bookingId = booking.id; proposal.userId = u.id; proposal.requestedStartAt = requested;
+    proposal.createdAt = LocalDateTime.now(ROME); proposal.status = "PENDING";
+    rescheduleRequests.save(proposal);
+    Item service = Catalog.find(Catalog.SERVICES, booking.serviceId);
+    String serviceName = service == null ? booking.serviceId : service.name();
+    notifier.rescheduleRequested(u.email, u.name, serviceName + " · " + formatStart(booking.startAt), formatStart(requested));
+    return Map.of("ok", true);
+  }
+
+  @DeleteMapping("/bookings/{id}/reschedule") @Transactional
+  public Map<String, Boolean> withdrawReschedule(@RequestAttribute("user") AppUser u, @PathVariable Long id) {
+    Booking booking = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
+    if (!booking.userId.equals(u.id)) throw err(FORBIDDEN, "Non consentito");
+    int cancelled = rescheduleRequests.cancelPendingForBooking(id);
+    if (cancelled == 0) throw err(CONFLICT, "Non c’è una proposta di spostamento in attesa.");
+    return Map.of("ok", true);
+  }
+
+  private static String formatStart(LocalDateTime value) {
+    return value.atZone(ROME).format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM 'alle' HH:mm", Locale.ITALIAN));
+  }
+
   @DeleteMapping("/bookings/{id}") @Transactional
   public Map<String, Boolean> cancel(@RequestAttribute("user") AppUser u, @PathVariable Long id) {
     lockBookingWrites();
     Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
     if (!k.userId.equals(u.id) && !"ADMIN".equals(u.role)) throw err(FORBIDDEN, "Non consentito");
     if (!active(k)) throw err(CONFLICT, "Prenotazione già chiusa");
+    rescheduleRequests.cancelPendingForBooking(id);
     k.status = "CANCELLED";
     users.findById(k.userId).ifPresent(c -> notifier.update(c.email, c.name, "Prenotazione annullata", k.serviceId + " · " + k.startAt.atZone(ROME).toOffsetDateTime()));
     return Map.of("ok", true);
@@ -247,6 +321,47 @@ public class Api {
   public List<BookingView> agenda(@RequestAttribute("user") AppUser a, @RequestParam String date) {
     admin(a); LocalDate d = parseDate(date);
     return bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream().map(this::view).toList();
+  }
+
+  @GetMapping("/admin/reschedules")
+  public List<RescheduleView> pendingReschedules(@RequestAttribute("user") AppUser a) {
+    admin(a);
+    return rescheduleRequests.findByStatusOrderByCreatedAtAsc("PENDING").stream().map(request -> {
+      Booking booking = bookings.findById(request.bookingId).orElse(null);
+      AppUser customer = users.findById(request.userId).orElse(null);
+      Item service = booking == null ? null : Catalog.find(Catalog.SERVICES, booking.serviceId);
+      return new RescheduleView(request.id, request.bookingId, customer == null ? "" : customer.name, customer == null ? "" : customer.phone,
+        booking == null ? "Appuntamento" : service == null ? booking.serviceId : service.name(),
+        booking == null ? "" : booking.startAt.atZone(ROME).toOffsetDateTime().toString(), request.requestedStartAt.atZone(ROME).toOffsetDateTime().toString());
+    }).toList();
+  }
+
+  @PostMapping("/admin/reschedules/{id}/accept") @Transactional
+  public Map<String, Boolean> acceptReschedule(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
+    admin(a); lockBookingWrites();
+    RescheduleRequest request = rescheduleRequests.findById(id).orElseThrow(() -> err(NOT_FOUND, "Proposta non trovata"));
+    if (!"PENDING".equals(request.status)) throw err(CONFLICT, "Questa proposta è già stata gestita.");
+    Booking booking = bookings.findById(request.bookingId).orElseThrow(() -> err(NOT_FOUND, "Appuntamento non trovato"));
+    if (!"BOOKED".equals(booking.status) || !booking.startAt.isAfter(LocalDateTime.now(ROME)))
+      throw err(CONFLICT, "L’appuntamento non è più attivo. Rifiuta la proposta per chiuderla.");
+    LocalDateTime requested = request.requestedStartAt;
+    if (!requested.isAfter(LocalDateTime.now(ROME)) || !freeSlots(requested.toLocalDate(), booking.minutes, booking.id).contains(requested.toLocalTime().toString()))
+      throw err(CONFLICT, "L’orario proposto non è più disponibile. Rifiuta la proposta o concorda un altro orario.");
+    booking.startAt = requested; booking.endAt = requested.plusMinutes(Catalog.blocked(booking.minutes));
+    booking.reminderClaimedAt = null; booking.reminderSentAt = null;
+    request.status = "ACCEPTED"; request.reviewedAt = LocalDateTime.now(ROME);
+    users.findById(booking.userId).ifPresent(customer -> notifier.rescheduleDecision(customer.email, customer.name, true, formatStart(requested)));
+    return Map.of("ok", true);
+  }
+
+  @PostMapping("/admin/reschedules/{id}/reject") @Transactional
+  public Map<String, Boolean> rejectReschedule(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
+    admin(a);
+    RescheduleRequest request = rescheduleRequests.findById(id).orElseThrow(() -> err(NOT_FOUND, "Proposta non trovata"));
+    if (!"PENDING".equals(request.status)) throw err(CONFLICT, "Questa proposta è già stata gestita.");
+    request.status = "REJECTED"; request.reviewedAt = LocalDateTime.now(ROME);
+    users.findById(request.userId).ifPresent(customer -> notifier.rescheduleDecision(customer.email, customer.name, false, ""));
+    return Map.of("ok", true);
   }
 
   @GetMapping("/admin/customers")
@@ -278,6 +393,41 @@ public class Api {
   public List<BookingView> pending(@RequestAttribute("user") AppUser a) {
     admin(a);
     return bookings.findByStatusOrderByStartAt("PENDING").stream().map(this::view).toList();
+  }
+
+  @GetMapping("/admin/reports")
+  public ReportView report(@RequestAttribute("user") AppUser a, @RequestParam String from, @RequestParam String to) {
+    admin(a);
+    LocalDate start = parseDate(from), end = parseDate(to);
+    if (end.isBefore(start) || Duration.between(start.atStartOfDay(), end.atStartOfDay()).toDays() > 366)
+      throw err(BAD_REQUEST, "Seleziona un intervallo valido, massimo 12 mesi.");
+    LocalDateTime fromTime = start.atStartOfDay(), toTime = end.plusDays(1).atStartOfDay();
+    Map<String, Object> row = jdbc.queryForMap("""
+      select count(*) as total,
+        count(*) filter (where status = 'BOOKED') as confirmed,
+        count(*) filter (where status = 'DONE') as completed,
+        count(*) filter (where status = 'PENDING') as pending,
+        count(*) filter (where status = 'CANCELLED') as cancelled,
+        count(*) filter (where status = 'NOSHOW') as no_show,
+        count(*) filter (where status = 'DONE' and free = true) as free,
+        coalesce(sum(case when status = 'DONE' then price else 0 end), 0) as revenue
+      from bookings where start_at >= ? and start_at < ?
+      """, fromTime, toTime);
+    long completed = ((Number) row.get("completed")).longValue();
+    int revenue = ((Number) row.get("revenue")).intValue();
+    List<ServiceReport> byService = jdbc.query("""
+      select service_id, count(*) as appointments,
+        coalesce(sum(case when status = 'DONE' then price else 0 end), 0) as revenue
+      from bookings where start_at >= ? and start_at < ?
+      group by service_id order by appointments desc, service_id asc
+      """, (rs, index) -> {
+        String id = rs.getString("service_id");
+        Item service = Catalog.find(Catalog.SERVICES, id);
+        return new ServiceReport(service == null ? id : service.name(), rs.getLong("appointments"), rs.getBigDecimal("revenue").intValue());
+      }, fromTime, toTime);
+    return new ReportView(start.toString(), end.toString(), ((Number) row.get("total")).longValue(), ((Number) row.get("confirmed")).longValue(),
+      completed, ((Number) row.get("pending")).longValue(), ((Number) row.get("cancelled")).longValue(), ((Number) row.get("no_show")).longValue(),
+      ((Number) row.get("free")).longValue(), revenue, completed == 0 ? 0 : revenue / completed, byService);
   }
 
   @GetMapping("/admin/closures")
@@ -315,6 +465,7 @@ public class Api {
     if (!freeSlots(fs.toLocalDate(), min, k.id).contains(fs.toLocalTime().toString()))
       throw err(CONFLICT, "Orario non disponibile: verifica orari di apertura, chiusure e sovrapposizioni");
     final LocalDateTime fe = start.plusMinutes(Catalog.blocked(min));
+    rescheduleRequests.cancelPendingForBooking(k.id);
     k.startAt = fs; k.minutes = min; k.endAt = fe; k.status = "BOOKED";
     final int fmin = min;
     users.findById(k.userId).ifPresent(c -> notifier.update(c.email, c.name, "Prenotazione confermata", k.serviceId + " · " + fs.atZone(ROME).toOffsetDateTime() + " · " + fmin + " min"));
@@ -328,6 +479,7 @@ public class Api {
     lockBookingWrites();
     Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
     if (!k.status.equals("BOOKED")) throw err(CONFLICT, "Prenotazione già chiusa");
+    rescheduleRequests.cancelPendingForBooking(k.id);
     AppUser c = users.findById(k.userId).orElseThrow();
     if (k.free) { c.stamps = 0; c.freeUsed++; } else c.stamps = Math.min(c.stamps + 1, Catalog.GOAL);
     c.totalVisits++; k.status = "DONE";
@@ -340,6 +492,7 @@ public class Api {
     lockBookingWrites();
     Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
     if (!k.status.equals("BOOKED")) throw err(CONFLICT, "Puoi segnare come non presentata solo una prenotazione confermata");
+    rescheduleRequests.cancelPendingForBooking(k.id);
     k.status = "NOSHOW";
     return Map.of("ok", true);
   }

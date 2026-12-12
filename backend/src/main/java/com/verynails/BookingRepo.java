@@ -14,6 +14,7 @@ public interface BookingRepo extends JpaRepository<Booking, Long> {
   List<Booking> findByStartAtBetweenOrderByStartAt(LocalDateTime from, LocalDateTime to);
   List<Booking> findByStatusOrderByStartAt(String status);
   boolean existsByUserIdAndFreeAndStatusIn(Long userId, boolean free, Collection<String> statuses);
+  boolean existsByUserIdAndStatusInAndStartAtAfter(Long userId, Collection<String> statuses, LocalDateTime after);
   List<Booking> findByStatusAndStartAtBetweenAndReminderSentAtIsNullOrderByStartAt(String status, LocalDateTime from, LocalDateTime to);
   @Modifying @Transactional
   @Query(value = "update bookings set reminder_claimed_at = :now where id = :id and status = 'BOOKED' and reminder_sent_at is null and (reminder_claimed_at is null or reminder_claimed_at < :stale)", nativeQuery = true)

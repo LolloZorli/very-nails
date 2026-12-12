@@ -45,6 +45,11 @@ public class AuthRateLimiter {
     if (attempts > maximum) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, message);
   }
 
+  public void clear(String action, String identity) {
+    String normalized = identity == null ? "" : identity.trim().toLowerCase();
+    jdbc.update("delete from auth_rate_limits where bucket_hash = ?", hash(action + ":" + normalized));
+  }
+
   private static String hash(String value) {
     try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
     catch (Exception e) { throw new IllegalStateException("SHA-256 non disponibile", e); }

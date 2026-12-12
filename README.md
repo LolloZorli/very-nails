@@ -11,9 +11,11 @@ Applicazione web installabile per gestire prenotazioni, agenda e fidelity card d
 - Consultare servizi, prezzi, durata e aggiunte disponibili.
 - Inviare una richiesta scegliendo giorno e orario disponibili.
 - Vedere lo stato delle proprie prenotazioni e annullare una richiesta o un appuntamento confermato.
+- Proporre un nuovo orario per un appuntamento confermato e ritirare la proposta finché è in attesa.
 - Aggiungere al calendario del telefono un appuntamento confermato, con promemoria il giorno prima.
 - Consultare la fidelity card e cambiare email o password.
 - Richiedere il reset password tramite email.
+- Scaricare un’esportazione JSON del profilo, degli appuntamenti e delle note associate; richiedere la cancellazione dell’account.
 - Ricevere un promemoria email automatico circa 24 ore prima di un appuntamento confermato (se il servizio email è configurato).
 
 ### Negozio
@@ -24,8 +26,9 @@ Applicazione web installabile per gestire prenotazioni, agenda e fidelity card d
 - Chiudere e riaprire una giornata.
 - Aggiornare email e password dell’account.
 - Cercare clienti per nome, telefono o email, consultare lo storico e salvare note interne riservate al negozio.
+- Valutare le proposte di spostamento e consultare report per periodo su appuntamenti, trattamenti completati e importi registrati.
 
-Le prenotazioni inviate dalle clienti sono richieste: diventano confermate dopo l’azione del negozio in Agenda. L’app richiede una connessione internet; la PWA non offre prenotazioni o agenda offline.
+Le prenotazioni inviate dalle clienti sono richieste: diventano confermate dopo l’azione del negozio in Agenda. Una proposta di spostamento non cambia l’orario già confermato finché il negozio non l’accetta. La cancellazione dell’account cliente richiede la password e l’annullamento degli appuntamenti futuri in attesa o confermati; gli appuntamenti passati restano nei dati gestionali senza il collegamento al profilo cancellato. L’app richiede una connessione internet per prenotazioni e agenda.
 
 ## Tecnologie
 
@@ -99,7 +102,7 @@ Le nuove clienti devono registrarsi con telefono ed email. Per gli accessi succe
 
 Flyway applica automaticamente le migrazioni in `backend/src/main/resources/db/migration`. Le migrazioni già applicate non vanno modificate o cancellate; per cambiare lo schema si aggiunge una nuova migrazione `Vn__descrizione.sql`. Hibernate controlla lo schema con `ddl-auto=validate` senza modificarlo autonomamente. Non cancellare `flyway_schema_history`.
 
-La migrazione V5 aggiunge note amministrative, stato dei promemoria e contatori persistenti per limitare i tentativi di autenticazione. Il backend limita login (10 tentativi per identificativo ogni 15 minuti), reset richiesti (3 per email ogni 30 minuti), verifica dei token di reset (8 ogni ora) e registrazioni (5 per telefono ogni ora). Le soglie sono applicate lato server e condivise tra istanze tramite PostgreSQL.
+La migrazione V5 aggiunge note amministrative, stato dei promemoria e contatori persistenti per limitare i tentativi di autenticazione. La migrazione V6 aggiunge le proposte di spostamento appuntamento. Il backend limita login (10 tentativi per identificativo ogni 15 minuti), reset richiesti (3 per email ogni 30 minuti), verifica dei token di reset (8 ogni ora) e registrazioni (5 per telefono ogni ora). Le soglie sono applicate lato server e condivise tra istanze tramite PostgreSQL.
 
 I promemoria automatici vengono controllati ogni 15 minuti e inviati nell’intervallo tra 23 e 24 ore prima dell’appuntamento confermato. Configura `BREVO_API_KEY` e `MAIL_FROM` oppure SMTP. Sul piano gratuito Render il processo può sospendersi quando inattivo: il controllo pianificato potrebbe quindi slittare o non partire all’ora prevista. Per puntualità garantita serve un servizio sempre attivo o uno scheduler esterno.
 
@@ -109,7 +112,7 @@ I promemoria automatici vengono controllati ogni 15 minuti e inviati nell’inte
 - Android: apri il sito HTTPS in Chrome e scegli **Installa app** dal menu.
 - iPhone/iPad: apri il sito HTTPS in Safari, tocca **Condividi → Aggiungi alla schermata Home**.
 
-L’app si apre con la propria icona e usa le aree sicure dello schermo. Il service worker conserva la schermata e le risorse statiche; login, prenotazioni e agenda richiedono internet. Le richieste API e i dati personali non vengono memorizzati offline.
+L’app si apre con la propria icona e usa le aree sicure dello schermo. Il service worker conserva la schermata e le risorse statiche; login, prenotazioni e agenda richiedono internet. Le richieste API e i dati personali non vengono memorizzati offline. Quando è pronta una nuova versione, appare un avviso: l’app si aggiorna solo quando tocchi **Aggiorna**.
 
 ## CI e deploy
 
@@ -134,7 +137,8 @@ Catalogo, prezzi, durate, orari settimanali e soglia fidelity sono definiti in `
 
 ## Possibili evoluzioni
 
-- **Spostamento appuntamento dalla cliente:** oggi la cliente può annullare e inviare una richiesta di spostamento tramite i contatti del negozio; il cambio non è ancora un flusso approvato direttamente dall’app.
+- **Notifiche PWA avanzate:** la PWA avvisa quando è disponibile un aggiornamento; si può aggiungere anche un riepilogo delle novità della versione.
+- **Report esportabili:** i riepiloghi per periodo sono disponibili nell’app; si possono aggiungere download CSV e filtri più dettagliati.
 - **Promemoria SMS:** ora è disponibile il promemoria email automatico; SMS può essere aggiunto collegando un provider dedicato.
 - **Conferma email dell’indirizzo:** utile per ridurre errori di digitazione e rendere più affidabile il recupero password.
 - **Limite per indirizzo IP:** i tentativi sono già limitati per identificativo; un livello aggiuntivo per IP e un CAPTCHA adattivo possono proteggere meglio da attacchi distribuiti.

@@ -37,6 +37,7 @@ function NavIcon({ name }) {
   const paths = {
     agenda: <><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M16 3v4M8 3v4M3 10h18" /></>,
     customers: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,
+    report: <><path d="M4 19V5M4 19h17" /><path d="m7 15 4-4 3 2 5-6" /><path d="M19 7v4h-4" /></>,
     account: <><circle cx="12" cy="8" r="4" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
     book: <><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" /></>,
     mine: <><rect x="4" y="4" width="16" height="17" rx="3" /><path d="M8 2v4M16 2v4M4 9h16M8 13h3M8 17h7" /></>,
@@ -47,15 +48,45 @@ function NavIcon({ name }) {
 
 function usePwaInstall() {
   const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
-  const [prompt, setPrompt] = useState(null), [installed, setInstalled] = useState(isStandalone)
+  const [prompt, setPrompt] = useState(null), [installed, setInstalled] = useState(isStandalone), [waitingWorker, setWaitingWorker] = useState(null)
   useEffect(() => {
     const available = event => { event.preventDefault(); setPrompt(event) }
     const completed = () => { setInstalled(true); setPrompt(null) }
+    const controllerChanged = () => {
+      if (sessionStorage.getItem('very-nails-reload-after-update') === '1') {
+        sessionStorage.removeItem('very-nails-reload-after-update')
+        window.location.reload()
+      }
+    }
     window.addEventListener('beforeinstallprompt', available)
     window.addEventListener('appinstalled', completed)
-    return () => { window.removeEventListener('beforeinstallprompt', available); window.removeEventListener('appinstalled', completed) }
+    navigator.serviceWorker?.addEventListener('controllerchange', controllerChanged)
+    if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').then(registration => {
+        const checkWaiting = () => { if (registration.waiting && navigator.serviceWorker.controller) setWaitingWorker(registration.waiting) }
+        checkWaiting()
+        registration.addEventListener('updatefound', () => {
+          const installing = registration.installing
+          installing?.addEventListener('statechange', () => {
+            if (installing.state === 'installed' && navigator.serviceWorker.controller) checkWaiting()
+          })
+        })
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && navigator.onLine) registration.update().catch(() => {}) })
+      }).catch(() => {})
+    }
+    return () => { window.removeEventListener('beforeinstallprompt', available); window.removeEventListener('appinstalled', completed); navigator.serviceWorker?.removeEventListener('controllerchange', controllerChanged) }
   }, [])
-  return { prompt, installed, clearPrompt: () => setPrompt(null) }
+  return {
+    prompt, installed, waitingWorker,
+    clearPrompt: () => setPrompt(null),
+    dismissUpdate: () => setWaitingWorker(null),
+    activateUpdate: () => { sessionStorage.setItem('very-nails-reload-after-update', '1'); waitingWorker?.postMessage({ type: 'SKIP_WAITING' }) },
+  }
+}
+
+function PwaUpdateNotice({ install }) {
+  if (!install.waitingWorker) return null
+  return <aside className="pwa-update" role="status"><span><b>Very Nails si è aggiornata</b><small>Ricarica per usare la versione più recente.</small></span><button type="button" onClick={install.activateUpdate}>Aggiorna</button><button type="button" className="pwa-dismiss" aria-label="Più tardi" onClick={install.dismissUpdate}>×</button></aside>
 }
 
 function InstallApp({ install }) {
@@ -180,12 +211,13 @@ function Book({ cat, user, done }) {
 }
 
 function Mine({ refresh, store, onBook }) {
-  const [list, setList] = useState(null), [error, setError] = useState('')
+  const [list, setList] = useState(null), [error, setError] = useState(''), [rescheduling, setRescheduling] = useState(null), [changeNotice, setChangeNotice] = useState('')
   const load = () => { setError(''); api('/bookings/mine').then(setList).catch(e => setError(e.message)) }
   useEffect(() => { load() }, [])
   const cancel = async id => { if (confirm('Annullare la prenotazione?')) { try { await api('/bookings/' + id, { method: 'DELETE' }); load(); refresh() } catch (e) { setError(e.message) } } }
   const upcoming = list?.filter(b => ['PENDING', 'BOOKED'].includes(b.status) && new Date(b.start) >= new Date()).sort((a, b) => new Date(a.start) - new Date(b.start))[0]
   return <main><Brand /><p className="eyebrow">IL TUO SPAZIO</p><h2>Le mie prenotazioni</h2>
+    {changeNotice && <p className="notice" role="status">{changeNotice}</p>}
     {upcoming && <section className="upcoming"><span className="upcoming-kicker">IL PROSSIMO APPUNTAMENTO</span><h3>{upcoming.service}</h3><p>{when(upcoming.start)}</p><span className="badge">{STATUS[upcoming.status]}</span><div className="row upcoming-actions"><button onClick={() => addToCalendar(upcoming)}>＋ Aggiungi al calendario</button>{(store?.phone || store?.email) && <button className="o" onClick={() => { const phone = store?.phone?.replace(/[^0-9+]/g, ''); const message = encodeURIComponent(`Ciao Veronica, vorrei chiedere di spostare il mio appuntamento del ${when(upcoming.start)} (${upcoming.service}).`); if (phone) window.open(`https://wa.me/${phone.replace(/^\+/, '')}?text=${message}`, '_blank', 'noopener,noreferrer'); else window.location.href = `mailto:${store.email}?subject=${encodeURIComponent('Richiesta spostamento appuntamento')}&body=${message}` }}>Chiedi di spostarlo</button>}</div><p className="mu">Il promemoria viene salvato nel calendario del tuo telefono.</p></section>}
     {error && <div className="inline-error" role="alert"><span>{error}</span><button className="o" onClick={load}>Riprova</button></div>}
     {!list && !error ? <div className="loading-card"><span className="spinner" />Sto caricando le tue prenotazioni…</div> : list && !list.length ? <div className="empty-state"><span className="empty-icon">✦</span><h3>Ancora nessun appuntamento</h3><p className="mu">Quando prenoti, troverai qui tutti i dettagli.</p><button onClick={onBook}>Prenota un trattamento</button></div> : list &&
@@ -194,9 +226,33 @@ function Mine({ refresh, store, onBook }) {
         <div>{when(b.start)}</div>{b.extras && <div className="mu">{b.extras}</div>}
         <div className="price">{b.free ? 'Servizio gratis · ' : ''}{eur(b.price)}</div>
         {b.status === 'BOOKED' && <button className="o" style={{ marginTop: 8 }} onClick={() => addToCalendar(b)}>Aggiungi al calendario</button>}
+        {b.rescheduleStatus === 'PENDING' && <div className="reschedule-pending"><span>In attesa di conferma</span><small>Proposta: {when(b.requestedStart)}</small><button type="button" className="o" onClick={async () => { try { await api(`/bookings/${b.id}/reschedule`, { method: 'DELETE' }); setChangeNotice('Proposta ritirata.'); load() } catch (e) { setError(e.message) } }}>Ritira proposta</button></div>}
+        {b.status === 'BOOKED' && b.rescheduleStatus === 'NONE' && new Date(b.start) > new Date() && <button type="button" className="o" style={{ marginTop: 8 }} onClick={() => { setRescheduling(b); setChangeNotice('') }}>Proponi un nuovo orario</button>}
         {(b.status === 'BOOKED' || b.status === 'PENDING') && <button className="o" style={{ marginTop: 8 }} onClick={() => cancel(b.id)}>Annulla</button>}
+        {rescheduling?.id === b.id && <ReschedulePicker booking={b} onCancel={() => setRescheduling(null)} onSubmitted={() => { setRescheduling(null); setChangeNotice('Proposta inviata. L’appuntamento resta confermato al suo orario attuale finché il negozio non risponde.'); load() }} />}
       </div>)}
   </main>
+}
+
+function ReschedulePicker({ booking, onCancel, onSubmitted }) {
+  const [date, setDate] = useState(today()), [slots, setSlots] = useState([]), [slot, setSlot] = useState(''), [loading, setLoading] = useState(false), [sending, setSending] = useState(false), [error, setError] = useState(''), [submitError, setSubmitError] = useState('')
+  const load = useCallback(() => {
+    setLoading(true); setSlot(''); setError('')
+    api(`/slots?date=${date}&minutes=${booking.minutes}`).then(setSlots).catch(e => { setSlots([]); setError(e.message) }).finally(() => setLoading(false))
+  }, [date, booking.id, booking.minutes])
+  useEffect(() => { load() }, [load])
+  const submit = async () => {
+    if (!slot) return
+    setSending(true); setSubmitError('')
+    try { await api(`/bookings/${booking.id}/reschedule`, { method: 'POST', body: { start: `${date}T${slot}` } }); onSubmitted() }
+    catch (e) { setSubmitError(e.message) }
+    setSending(false)
+  }
+  return <section className="reschedule-picker"><h3>Proponi un altro orario</h3><p className="mu">La proposta non cambia subito l’appuntamento. Il negozio deve confermarla.</p>
+    <label htmlFor={`reschedule-date-${booking.id}`}>Nuova data</label><input id={`reschedule-date-${booking.id}`} type="date" min={today()} value={date} onChange={e => setDate(e.target.value)} />
+    <div className="slots">{loading ? <p className="mu slots-message">Cerco gli orari…</p> : error ? <div className="slots-message slots-error"><span>{error}</span><button type="button" className="o" onClick={load}>Riprova</button></div> : slots.length ? slots.map(value => <button type="button" key={value} aria-pressed={slot === value} className={slot === value ? 'on' : ''} onClick={() => setSlot(value)}>{value}</button>) : <p className="mu slots-message">Nessun orario libero in questa data. Prova con un altro giorno.</p>}</div>
+    {submitError && <div className="inline-error" role="alert">{submitError}</div>}<div className="reschedule-actions"><button type="button" className="o" onClick={onCancel}>Chiudi</button><button type="button" disabled={!slot || sending || loading} onClick={submit}>{sending ? 'Invio…' : 'Invia proposta'}</button></div>
+  </section>
 }
 
 function Card({ user }) {
@@ -215,14 +271,37 @@ function Card({ user }) {
 }
 
 function Account({ user, refresh, onLogout, install }) {
-  const [email, setEmail] = useState(user.email || ''), [oldPw, setOldPw] = useState(''), [newPw, setNewPw] = useState(''), [msg, setMsg] = useState('')
+  const [email, setEmail] = useState(user.email || ''), [oldPw, setOldPw] = useState(''), [newPw, setNewPw] = useState(''), [msg, setMsg] = useState(''), [deleting, setDeleting] = useState(false), [deleteOpen, setDeleteOpen] = useState(false), [deletePassword, setDeletePassword] = useState(''), [exporting, setExporting] = useState(false)
   const saveEmail = async () => { try { await api('/me/email', { method: 'PUT', body: { email } }); await refresh(); setMsg('Email aggiornata.') } catch (e) { setMsg(e.message) } }
   const savePassword = async () => { try { const result = await api('/me/password', { method: 'PUT', body: { currentPassword: oldPw, newPassword: newPw } }); if (result.token) localStorage.setItem('tk', result.token); setOldPw(''); setNewPw(''); setMsg('Password aggiornata.') } catch (e) { setMsg(e.message) } }
+  const exportData = async () => {
+    setExporting(true); setMsg('')
+    try {
+      const data = await api('/me/export')
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+      const link = document.createElement('a'); link.href = url; link.download = `very-nails-dati-${today()}.json`; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setMsg('La copia dei tuoi dati è stata scaricata.')
+    } catch (e) { setMsg(e.message) }
+    setExporting(false)
+  }
+  const deleteAccount = async () => {
+    if (!confirm('Vuoi cancellare definitivamente l’account e i dati associati? Questa operazione non si può annullare.')) return
+    setDeleting(true); setMsg('')
+    try { await api('/me', { method: 'DELETE', body: { currentPassword: deletePassword } }); localStorage.removeItem('tk'); onLogout() }
+    catch (e) { setMsg(e.message) }
+    setDeleting(false)
+  }
   return <main><Brand /><p className="eyebrow">IMPOSTAZIONI PERSONALI</p><h2>Account</h2><div className="card"><b>{user.name}</b><div className="mu">{user.phone}</div>
     <label>Email per le comunicazioni</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} /><button className="o" onClick={saveEmail}>Aggiorna email</button>
     <h3 style={{ marginTop: 18 }}>Cambia password</h3><input type="password" placeholder="Password attuale" value={oldPw} onChange={e => setOldPw(e.target.value)} />
     <input type="password" placeholder="Nuova password (almeno 10 caratteri)" value={newPw} onChange={e => setNewPw(e.target.value)} /><button onClick={savePassword}>Aggiorna password</button>
-    {msg && <p className="mu" role="status">{msg}</p>}</div><InstallApp install={install} /><div className="account-actions"><button className="o logout" onClick={onLogout}>Esci dall’account</button></div></main>
+    {msg && <p className="mu" role="status">{msg}</p>}</div>
+    <section className="card privacy-card"><span className="eyebrow">I TUOI DATI</span><h3>Esporta o cancella</h3><p className="mu">Puoi scaricare una copia del profilo e degli appuntamenti associati.</p><button className="o" disabled={exporting} onClick={exportData}>{exporting ? 'Preparo il file…' : 'Scarica i miei dati'}</button>
+      {user.role === 'CLIENT' ? <div className="danger-zone"><button type="button" className="danger-link" onClick={() => { setDeleteOpen(open => !open); setDeletePassword('') }}>{deleteOpen ? 'Chiudi cancellazione account' : 'Cancella il mio account'}</button>
+        {deleteOpen && <div className="delete-panel"><p className="mu">Per proteggere il tuo account, inserisci la password. Prima annulla eventuali appuntamenti futuri in attesa o confermati.</p><label htmlFor="delete-password">Password attuale</label><input id="delete-password" type="password" autoComplete="current-password" value={deletePassword} onChange={e => setDeletePassword(e.target.value)} /><button className="danger-button" disabled={!deletePassword || deleting} onClick={deleteAccount}>{deleting ? 'Cancello…' : 'Conferma cancellazione'}</button></div>}
+      </div> : <p className="mu admin-delete-note">La cancellazione dell’account amministrativo richiede il supporto del negozio.</p>}
+    </section>
+    <InstallApp install={install} /><div className="account-actions"><button className="o logout" onClick={onLogout}>Esci dall’account</button></div></main>
 }
 
 function StoreInfo({ info }) {
@@ -232,10 +311,11 @@ function StoreInfo({ info }) {
 }
 
 function Agenda() {
-  const [date, setDate] = useState(today()), [list, setList] = useState(null), [pend, setPend] = useState([]), [ed, setEd] = useState(null), [closures, setClosures] = useState([]), [error, setError] = useState('')
-  const load = () => { setError(''); setList(null); setPend([]); setClosures([]); Promise.all([api('/admin/agenda?date=' + date), api('/admin/pending'), api('/admin/closures')]).then(([agenda, pending, closed]) => { setList(agenda); setPend(pending); setClosures(closed) }).catch(e => setError(e.message)) }
+  const [date, setDate] = useState(today()), [list, setList] = useState(null), [pend, setPend] = useState([]), [reschedules, setReschedules] = useState([]), [ed, setEd] = useState(null), [closures, setClosures] = useState([]), [error, setError] = useState('')
+  const load = () => { setError(''); setList(null); setPend([]); setReschedules([]); setClosures([]); Promise.all([api('/admin/agenda?date=' + date), api('/admin/pending'), api('/admin/closures'), api('/admin/reschedules')]).then(([agenda, pending, closed, changes]) => { setList(agenda); setPend(pending); setClosures(closed); setReschedules(changes) }).catch(e => setError(e.message)) }
   useEffect(() => { load() }, [date])
   const call = async (id, a, body) => { try { await api(`/admin/bookings/${id}/${a}`, { method: 'POST', body: body || {} }); setEd(null) } catch (e) { alert(e.message) } load() }
+  const decideReschedule = async (id, decision) => { try { await api(`/admin/reschedules/${id}/${decision}`, { method: 'POST' }); load() } catch (e) { alert(e.message) } }
   const rej = id => confirm('Rifiutare / annullare?') && api('/bookings/' + id, { method: 'DELETE' }).then(load)
   const isClosed = closures.some(c => c.date === date)
   const toggleClosure = async () => { try { if (isClosed) await api('/admin/closures/' + date, { method: 'DELETE' }); else await api('/admin/closures/' + date, { method: 'PUT', body: { note: prompt('Motivo della chiusura (facoltativo)') || 'Chiusura' } }); load() } catch (e) { alert(e.message) } }
@@ -258,12 +338,34 @@ function Agenda() {
   </div>
   return <main><Brand />
     {error && <div className="inline-error" role="alert"><span>{error}</span><button className="o" onClick={load}>Ricarica</button></div>}
+    {reschedules.length > 0 && <section className="reschedule-admin"><span className="eyebrow">DA VALUTARE · {reschedules.length}</span><h2>Richieste di spostamento</h2>{reschedules.map(request => <article className="card reschedule-request" key={request.id}><div className="row"><h3>{request.customer} · {request.service}</h3><span className="badge">Proposta</span></div><p><b>Attuale:</b> {when(request.currentStart)}</p><p><b>Richiesto:</b> {when(request.requestedStart)}</p>{request.phone && <a href={'tel:' + request.phone}>Contatta {request.customer}</a>}<div className="reschedule-actions"><button onClick={() => decideReschedule(request.id, 'accept')}>Conferma nuovo orario</button><button className="o" onClick={() => decideReschedule(request.id, 'reject')}>Rifiuta proposta</button></div></article>)}</section>}
     {pend.length > 0 && <><h2>Da confermare ({pend.length})</h2>{pend.map(Item)}</>}
     <h2>Agenda</h2>
     <input type="date" value={date} onChange={e => setDate(e.target.value)} />
     <button className="o" onClick={toggleClosure}>{isClosed ? 'Riapri questa giornata' : 'Segna come giornata di chiusura'}</button>
     {isClosed && <div className="sum">Giornata chiusa · {closures.find(c => c.date === date)?.note}</div>}
     {!list && !error ? <div className="loading-card"><span className="spinner" />Carico l’agenda…</div> : list && !list.filter(b => b.status !== 'PENDING').length ? <div className="empty-state compact-empty"><h3>Giornata libera</h3><p className="mu">Non ci sono appuntamenti confermati per questa data.</p></div> : list?.filter(b => b.status !== 'PENDING').map(Item)}
+  </main>
+}
+
+function Report() {
+  const [from, setFrom] = useState(`${today().slice(0, 7)}-01`), [to, setTo] = useState(today()), [data, setData] = useState(null), [loading, setLoading] = useState(true), [error, setError] = useState('')
+  const load = useCallback(() => {
+    setLoading(true); setData(null); setError('')
+    api(`/admin/reports?from=${from}&to=${to}`).then(setData).catch(e => setError(e.message)).finally(() => setLoading(false))
+  }, [from, to])
+  useEffect(() => { load() }, [load])
+  const currency = amount => new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(amount || 0)
+  const maxAppointments = Math.max(1, ...(data?.services || []).map(service => service.appointments))
+  return <main><Brand /><p className="eyebrow">RIEPILOGO ATTIVITÀ</p><h2>Report</h2><p className="mu">Consulta appuntamenti e incassi registrati nel periodo scelto.</p>
+    <section className="report-filters"><div><label htmlFor="report-from">Dal</label><input id="report-from" type="date" value={from} max={to} onChange={e => setFrom(e.target.value)} /></div><div><label htmlFor="report-to">Al</label><input id="report-to" type="date" value={to} min={from} onChange={e => setTo(e.target.value)} /></div></section>
+    {error && <div className="inline-error" role="alert"><span>{error}</span><button className="o" onClick={load}>Riprova</button></div>}
+    {loading ? <div className="loading-card"><span className="spinner" />Preparo il riepilogo…</div> : data && <>
+      <div className="report-metrics"><article className="report-metric report-revenue"><span>Incassi registrati</span><strong>{currency(data.revenue)}</strong><small>da {data.completed} trattamenti completati</small></article><article className="report-metric"><span>Appuntamenti totali</span><strong>{data.total}</strong><small>nel periodo selezionato</small></article><article className="report-metric"><span>Confermati</span><strong>{data.confirmed}</strong><small>in agenda</small></article><article className="report-metric"><span>Media per completato</span><strong>{currency(data.averageTicket)}</strong><small>importo medio registrato</small></article></div>
+      <section className="card report-breakdown"><h3>Stato appuntamenti</h3><div className="report-status"><span>In attesa</span><b>{data.pending}</b></div><div className="report-status"><span>Completati</span><b>{data.completed}</b></div><div className="report-status"><span>Annullati</span><b>{data.cancelled}</b></div><div className="report-status"><span>Non presentati</span><b>{data.noShow}</b></div><div className="report-status"><span>Trattamenti omaggio</span><b>{data.free}</b></div></section>
+      <section className="card report-breakdown"><h3>Trattamenti</h3>{data.services.length ? data.services.map(service => <div className="service-report" key={service.service}><div className="row"><b>{service.service}</b><span>{service.appointments} · {currency(service.revenue)}</span></div><div className="service-bar"><span style={{ width: `${Math.max(4, service.appointments / maxAppointments * 100)}%` }} /></div></div>) : <p className="mu">Nessun appuntamento nel periodo selezionato.</p>}</section>
+      <p className="mu report-note">Gli incassi sono la somma degli importi salvati per i trattamenti completati; questo riepilogo è gestionale e non sostituisce la contabilità.</p>
+    </>}
   </main>
 }
 
@@ -319,19 +421,21 @@ export default function App() {
     loadCatalog()
     if (tk()) api('/me').then(setUser).catch(() => localStorage.removeItem('tk')).finally(() => setReady(true))
   }, [loadCatalog])
-  if (down) return <main className="auth-main connection-state"><Brand /><span className="eyebrow">CONNESSIONE</span><h2>Non riesco a raggiungere il servizio</h2><p className="mu">Controlla la connessione oppure riprova tra qualche secondo.</p>{bootMessage && <p className="mu">{bootMessage}</p>}<button onClick={loadCatalog}>Riprova</button></main>
+  if (down) return <><PwaUpdateNotice install={install} /><main className="auth-main connection-state"><Brand /><span className="eyebrow">CONNESSIONE</span><h2>Non riesco a raggiungere il servizio</h2><p className="mu">Controlla la connessione oppure riprova tra qualche secondo.</p>{bootMessage && <p className="mu">{bootMessage}</p>}<button onClick={loadCatalog}>Riprova</button></main></>
   if (!ready || !cat) return <div className="center"><span className="spinner" /><span>Sto preparando Very Nails…</span></div>
-  if (resetToken) return <><PasswordReset token={resetToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setResetToken(null) }} /><StoreInfo info={store} /></>
-  if (!user) return <><Auth install={install} onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
+  if (resetToken) return <><PwaUpdateNotice install={install} /><PasswordReset token={resetToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setResetToken(null) }} /><StoreInfo info={store} /></>
+  if (!user) return <><PwaUpdateNotice install={install} /><Auth install={install} onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
   const admin = user.role === 'ADMIN'
-  const tabs = admin ? [['agenda', 'Agenda'], ['customers', 'Clienti'], ['account', 'Account']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
+  const tabs = admin ? [['agenda', 'Agenda'], ['customers', 'Clienti'], ['report', 'Report'], ['account', 'Account']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
   const logout = () => { localStorage.removeItem('tk'); setUser(null); setTab('book') }
   return <>
+    <PwaUpdateNotice install={install} />
     {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}
     {tab === 'mine' && <Mine refresh={refresh} store={store} onBook={() => setTab('book')} />}
     {tab === 'card' && <Card user={user} />}
     {tab === 'agenda' && <Agenda />}
     {tab === 'customers' && <Customers />}
+    {tab === 'report' && <Report />}
     {tab === 'account' && <Account user={user} refresh={refresh} onLogout={logout} install={install} />}
     <StoreInfo info={store} />
     <nav aria-label="Navigazione principale">{tabs.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}><NavIcon name={k} /><span>{l}</span></button>)}</nav>

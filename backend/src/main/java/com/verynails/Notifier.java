@@ -57,6 +57,23 @@ public class Notifier {
       "Ciao " + customer + ",\nti ricordiamo il tuo appuntamento di domani, " + appointment + ".\n\nA presto!\n" + storeName);
   }
 
+  public void rescheduleRequested(String customerEmail, String customer, String current, String requested) {
+    String adminRecipient = users.findFirstByRoleOrderByIdAsc("ADMIN")
+      .map(user -> user.email).filter(email -> email != null && !email.isBlank()).orElse(adminEmail);
+    String details = customer + " ha proposto di spostare un appuntamento.\nAttuale: " + current + "\nProposta: " + requested;
+    send(adminRecipient, "Richiesta di spostamento appuntamento", details);
+    send(customerEmail, "Richiesta di spostamento ricevuta – " + storeName,
+      "Ciao " + customer + ",\nabbiamo ricevuto la tua proposta per un nuovo orario. L’appuntamento resta quello attuale finché il negozio non conferma.\n\n" + details);
+  }
+
+  public void rescheduleDecision(String customerEmail, String customer, boolean accepted, String appointment) {
+    String title = accepted ? "Nuovo orario confermato" : "Proposta di spostamento non accettata";
+    String message = accepted
+      ? "Ciao " + customer + ",\nil tuo appuntamento è stato spostato. Nuovo orario: " + appointment
+      : "Ciao " + customer + ",\nnon è stato possibile confermare l’orario proposto. L’appuntamento resta al suo orario attuale. Se vuoi, puoi inviare una nuova proposta.";
+    send(customerEmail, title + " – " + storeName, message);
+  }
+
   private boolean send(String to, String subject, String body) {
     if (to == null || to.isBlank() || from.isBlank()) return false;
     if (!brevoApiKey.isBlank()) {

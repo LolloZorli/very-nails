@@ -11,8 +11,11 @@ self.addEventListener('install', event => {
     const html = await page.text()
     const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^\"]+\.(?:js|css))"/g)].map(match => match[1])
     if (assets.length) await cache.addAll(assets)
-    await self.skipWaiting()
   })())
+})
+
+self.addEventListener('message', event => {
+  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting()
 })
 
 self.addEventListener('activate', event => {
