@@ -45,7 +45,34 @@ function NavIcon({ name }) {
   return <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
 
-function Auth({ onDone }) {
+function usePwaInstall() {
+  const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
+  const [prompt, setPrompt] = useState(null), [installed, setInstalled] = useState(isStandalone)
+  useEffect(() => {
+    const available = event => { event.preventDefault(); setPrompt(event) }
+    const completed = () => { setInstalled(true); setPrompt(null) }
+    window.addEventListener('beforeinstallprompt', available)
+    window.addEventListener('appinstalled', completed)
+    return () => { window.removeEventListener('beforeinstallprompt', available); window.removeEventListener('appinstalled', completed) }
+  }, [])
+  return { prompt, installed, clearPrompt: () => setPrompt(null) }
+}
+
+function InstallApp({ install }) {
+  const [instructions, setInstructions] = useState(false)
+  const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  if (install.installed) return null
+  const action = async () => {
+    if (!install.prompt) { setInstructions(open => !open); return }
+    try { await install.prompt.prompt(); await install.prompt.userChoice; install.clearPrompt() }
+    catch { setInstructions(true); install.clearPrompt() }
+  }
+  return <section className="install-card"><span className="install-glyph" aria-hidden="true">↗</span><div className="install-copy"><b>Very Nails, sempre a portata di mano</b><p className="mu">Aggiungi l’app alla schermata Home per aprirla più velocemente.</p>
+    {instructions && <p className="install-steps">{ios ? <>In Safari tocca <b>Condividi</b>, poi <b>Aggiungi alla schermata Home</b> e conferma con <b>Aggiungi</b>.</> : <>Apri questa pagina in {/Android/i.test(navigator.userAgent) ? 'Chrome' : 'Chrome o Edge'} e scegli <b>Installa app</b> dal menu del browser.</>}</p>}
+  </div><button type="button" className="o install-action" onClick={action}>{install.prompt ? 'Installa' : ios ? 'Come fare' : instructions ? 'Nascondi' : 'Istruzioni'}</button></section>
+}
+
+function Auth({ onDone, install }) {
   const [reg, setReg] = useState(false), [forgot, setForgot] = useState(false), [f, setF] = useState({ name: '', phone: '', identifier: '', email: '', password: '' }), [err, setErr] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
   const go = async () => {
@@ -75,6 +102,7 @@ function Auth({ onDone }) {
       {forgot ? 'Ti ricordi la password?' : reg ? 'Hai già un account?' : 'Prima volta qui?'}{' '}
       <a href="#" onClick={e => { e.preventDefault(); setForgot(false); setReg(forgot ? false : !reg); setErr(''); setNotice('') }}>{forgot || reg ? 'Accedi' : 'Registrati'}</a>
     </p>
+    <InstallApp install={install} />
   </main>
 }
 
@@ -186,7 +214,7 @@ function Card({ user }) {
     </div></main>
 }
 
-function Account({ user, refresh, onLogout }) {
+function Account({ user, refresh, onLogout, install }) {
   const [email, setEmail] = useState(user.email || ''), [oldPw, setOldPw] = useState(''), [newPw, setNewPw] = useState(''), [msg, setMsg] = useState('')
   const saveEmail = async () => { try { await api('/me/email', { method: 'PUT', body: { email } }); await refresh(); setMsg('Email aggiornata.') } catch (e) { setMsg(e.message) } }
   const savePassword = async () => { try { const result = await api('/me/password', { method: 'PUT', body: { currentPassword: oldPw, newPassword: newPw } }); if (result.token) localStorage.setItem('tk', result.token); setOldPw(''); setNewPw(''); setMsg('Password aggiornata.') } catch (e) { setMsg(e.message) } }
@@ -194,7 +222,7 @@ function Account({ user, refresh, onLogout }) {
     <label>Email per le comunicazioni</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} /><button className="o" onClick={saveEmail}>Aggiorna email</button>
     <h3 style={{ marginTop: 18 }}>Cambia password</h3><input type="password" placeholder="Password attuale" value={oldPw} onChange={e => setOldPw(e.target.value)} />
     <input type="password" placeholder="Nuova password (almeno 10 caratteri)" value={newPw} onChange={e => setNewPw(e.target.value)} /><button onClick={savePassword}>Aggiorna password</button>
-    {msg && <p className="mu" role="status">{msg}</p>}</div><div className="account-actions"><button className="o logout" onClick={onLogout}>Esci dall’account</button></div></main>
+    {msg && <p className="mu" role="status">{msg}</p>}</div><InstallApp install={install} /><div className="account-actions"><button className="o logout" onClick={onLogout}>Esci dall’account</button></div></main>
 }
 
 function StoreInfo({ info }) {
@@ -280,6 +308,7 @@ export default function App() {
     if (token) { url.searchParams.delete('reset'); window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`) }
     return token
   })
+  const install = usePwaInstall()
   const refresh = useCallback(() => api('/me').then(setUser).catch(() => {}), [])
   const loadCatalog = useCallback(async () => {
     setDown(false); setBootMessage('')
@@ -293,7 +322,7 @@ export default function App() {
   if (down) return <main className="auth-main connection-state"><Brand /><span className="eyebrow">CONNESSIONE</span><h2>Non riesco a raggiungere il servizio</h2><p className="mu">Controlla la connessione oppure riprova tra qualche secondo.</p>{bootMessage && <p className="mu">{bootMessage}</p>}<button onClick={loadCatalog}>Riprova</button></main>
   if (!ready || !cat) return <div className="center"><span className="spinner" /><span>Sto preparando Very Nails…</span></div>
   if (resetToken) return <><PasswordReset token={resetToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setResetToken(null) }} /><StoreInfo info={store} /></>
-  if (!user) return <><Auth onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
+  if (!user) return <><Auth install={install} onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
   const admin = user.role === 'ADMIN'
   const tabs = admin ? [['agenda', 'Agenda'], ['customers', 'Clienti'], ['account', 'Account']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
   const logout = () => { localStorage.removeItem('tk'); setUser(null); setTab('book') }
@@ -303,7 +332,7 @@ export default function App() {
     {tab === 'card' && <Card user={user} />}
     {tab === 'agenda' && <Agenda />}
     {tab === 'customers' && <Customers />}
-    {tab === 'account' && <Account user={user} refresh={refresh} onLogout={logout} />}
+    {tab === 'account' && <Account user={user} refresh={refresh} onLogout={logout} install={install} />}
     <StoreInfo info={store} />
     <nav aria-label="Navigazione principale">{tabs.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}><NavIcon name={k} /><span>{l}</span></button>)}</nav>
   </>

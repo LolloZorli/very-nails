@@ -105,10 +105,11 @@ I promemoria automatici vengono controllati ogni 15 minuti e inviati nell’inte
 
 ## PWA su iPhone e Android
 
+- Dalla schermata di accesso o da **Account**, tocca **Installa** o **Istruzioni** per i passaggi adatti al dispositivo.
 - Android: apri il sito HTTPS in Chrome e scegli **Installa app** dal menu.
 - iPhone/iPad: apri il sito HTTPS in Safari, tocca **Condividi → Aggiungi alla schermata Home**.
 
-L’app si apre con la propria icona e usa le aree sicure dello schermo. Prenotazioni, login e agenda richiedono internet.
+L’app si apre con la propria icona e usa le aree sicure dello schermo. Il service worker conserva la schermata e le risorse statiche; login, prenotazioni e agenda richiedono internet. Le richieste API e i dati personali non vengono memorizzati offline.
 
 ## CI e deploy
 
