@@ -1,14 +1,14 @@
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /build
-COPY pom.xml ./
+COPY pom.xml settings.xml ./
 RUN for attempt in 1 2 3 4 5; do \
-      mvn -B -ntp dependency:go-offline && break; \
+      mvn -B -ntp -s settings.xml dependency:go-offline && break; \
       if [ "$attempt" -eq 5 ]; then exit 1; fi; \
       sleep $((attempt * 10)); \
     done
 COPY src ./src
 RUN for attempt in 1 2 3 4 5; do \
-      mvn -B -ntp -DskipTests package && break; \
+      mvn -B -ntp -s settings.xml -DskipTests package && break; \
       if [ "$attempt" -eq 5 ]; then exit 1; fi; \
       sleep $((attempt * 10)); \
     done

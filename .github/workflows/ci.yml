@@ -22,7 +22,7 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: maven
-      - run: mvn -B verify
+      - run: mvn -B -s settings.xml verify
 
   frontend:
     runs-on: ubuntu-latest
