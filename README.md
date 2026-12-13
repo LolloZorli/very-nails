@@ -10,6 +10,7 @@ Applicazione web installabile per gestire prenotazioni, agenda e fidelity card d
 - Accedere usando il **telefono oppure l’email** associata all’account e la password.
 - Consultare servizi, prezzi, durata e aggiunte disponibili.
 - Inviare una richiesta scegliendo giorno e orario disponibili.
+- Scegliere tra gli orari disponibili delle 9:00, 11:00, 14:00, 16:00 e 18:00; aggiungere Swarovski come omaggio con 5 minuti aggiuntivi.
 - Vedere lo stato delle proprie prenotazioni e annullare una richiesta o un appuntamento confermato.
 - Proporre un nuovo orario per un appuntamento confermato e ritirare la proposta finché è in attesa.
 - Aggiungere al calendario del telefono un appuntamento confermato, con promemoria il giorno prima.
@@ -22,6 +23,7 @@ Applicazione web installabile per gestire prenotazioni, agenda e fidelity card d
 
 - Accedere all’agenda amministrativa con telefono o email e password.
 - Confermare, modificare, completare o annullare le richieste.
+- Consultare gli appuntamenti in calendario mensile, creare appuntamenti confermati dalla scheda cliente o direttamente dall’agenda e scambiare gli orari di due clienti anche tra giornate diverse.
 - Segnare un appuntamento come non presentato.
 - Chiudere e riaprire una giornata.
 - Aggiornare email e password dell’account.
@@ -29,6 +31,8 @@ Applicazione web installabile per gestire prenotazioni, agenda e fidelity card d
 - Valutare le proposte di spostamento e consultare report per periodo su appuntamenti, trattamenti completati e importi registrati.
 
 Le prenotazioni inviate dalle clienti sono richieste: diventano confermate dopo l’azione del negozio in Agenda. Una proposta di spostamento non cambia l’orario già confermato finché il negozio non l’accetta. La cancellazione dell’account cliente richiede la password e l’annullamento degli appuntamenti futuri in attesa o confermati; gli appuntamenti passati restano nei dati gestionali senza il collegamento al profilo cancellato. L’app richiede una connessione internet per prenotazioni e agenda.
+
+Gli appuntamenti partono dagli orari fissi delle 9:00, 11:00, 14:00, 16:00 e 18:00 dal lunedì al venerdì. L’orario viene proposto solo se la durata del trattamento entra nella fascia di lavoro e non si sovrappone ad altri appuntamenti. Swarovski è selezionabile come extra gratuito e aggiunge 5 minuti per quantità.
 
 ## Tecnologie
 

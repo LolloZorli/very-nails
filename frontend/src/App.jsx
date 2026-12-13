@@ -159,7 +159,7 @@ function Book({ cat, user, done }) {
   const svc = cat.services.find(s => s.id === sid)
   let m = svc?.minutes || 0, p = svc?.price || 0
   for (const x of cat.extras) { const q = ex[x.id] || 0; m += x.minutes * q; p += x.price * q }
-  if (svc) m = Math.min(m, svc.id.startsWith('ric') ? 120 : svc.id.startsWith('rit') ? 80 : 999)
+  if (svc) { const bonus = cat.extras.filter(x => x.id === 'swa').reduce((sum, x) => sum + x.minutes * (ex[x.id] || 0), 0); m = Math.min(m - bonus, svc.id.startsWith('ric') ? 120 : svc.id.startsWith('rit') ? 80 : 999) + bonus }
   const free = svc && canUseFreeTreatment(user), total = free ? p - svc.price : p
   const load = useCallback(() => {
     if (!svc) return
@@ -190,8 +190,8 @@ function Book({ cat, user, done }) {
     {step === 2 && svc && <>
       <section className="booking-section"><div className="step-title"><div><h3>Vuoi aggiungere qualcosa?</h3><p className="mu">Gli extra sono facoltativi.</p></div></div>
       {cat.extras.map(x => <div className="card row extra-row" key={x.id}>
-        <span><b>{x.name}</b><br /><span className="mu">{[x.note, x.price ? '+' + eur(x.price) : '', '+' + x.minutes + ' min'].filter(Boolean).join(' · ')}</span></span>
-        {x.price === 0 && x.note?.toLowerCase().includes('prezzo da definire') ? <span className="mu">Da concordare in negozio</span> : x.maxQty === 1 ? <button type="button" aria-pressed={!!ex[x.id]} className={ex[x.id] ? '' : 'o'} onClick={() => bump(x, ex[x.id] ? -1 : 1)}>{ex[x.id] ? 'Aggiunto ✓' : 'Aggiungi'}</button>
+        <span><b>{x.name}</b><br /><span className="mu">{[x.note, x.price ? '+' + eur(x.price) : 'Omaggio', '+' + x.minutes + ' min'].filter(Boolean).join(' · ')}</span></span>
+        {x.maxQty === 1 ? <button type="button" aria-pressed={!!ex[x.id]} className={ex[x.id] ? '' : 'o'} onClick={() => bump(x, ex[x.id] ? -1 : 1)}>{ex[x.id] ? 'Aggiunto ✓' : 'Aggiungi'} </button>
           : <span className="qty"><button type="button" className="o" aria-label={`Rimuovi ${x.name}`} onClick={() => bump(x, -1)}>−</button><span aria-live="polite">{ex[x.id] || 0}</span><button type="button" className="o" aria-label={`Aggiungi ${x.name}`} onClick={() => bump(x, 1)}>+</button></span>}
       </div>)}
       </section><div className="choice-total"><div><b>Il tuo trattamento</b><span>{dur(m)}{free ? ' · servizio base omaggio' : ''}</span></div><strong>{eur(total)}</strong></div><div className="booking-next"><button className="o" onClick={() => setStep(1)}>← Indietro</button><button onClick={() => setStep(3)}>Scegli giorno e ora →</button></div>
@@ -310,41 +310,74 @@ function StoreInfo({ info }) {
     <div>{info.cancellation}</div>{info.privacy && <a href={info.privacy} target="_blank" rel="noreferrer">Informativa privacy</a>}</section>
 }
 
-function Agenda() {
-  const [date, setDate] = useState(today()), [list, setList] = useState(null), [pend, setPend] = useState([]), [reschedules, setReschedules] = useState([]), [ed, setEd] = useState(null), [closures, setClosures] = useState([]), [error, setError] = useState('')
+function AdminAppointmentForm({ cat, customer, initialDate, onCancel, onCreated }) {
+  const [query, setQuery] = useState(''), [customers, setCustomers] = useState(customer ? [customer] : []), [chosen, setChosen] = useState(customer || null)
+  const [serviceId, setServiceId] = useState(cat.services[0]?.id || ''), [date, setDate] = useState(initialDate || today()), [swarovski, setSwarovski] = useState(false)
+  const [slots, setSlots] = useState([]), [slot, setSlot] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const service = cat.services.find(item => item.id === serviceId), minutes = (service?.minutes || 0) + (swarovski ? 5 : 0)
+  useEffect(() => { let alive = true; api('/admin/customers?q=' + encodeURIComponent(query)).then(items => { if (alive) setCustomers(items) }).catch(e => { if (alive) setError(e.message) }); return () => { alive = false } }, [query])
+  useEffect(() => { if (!service) return; let alive = true; setSlot(''); setSlots([]); api(`/slots?date=${date}&minutes=${minutes}`).then(items => { if (alive) setSlots(items) }).catch(e => { if (alive) setError(e.message) }); return () => { alive = false } }, [date, minutes, serviceId])
+  const submit = async () => {
+    if (!chosen || !serviceId || !slot) return
+    setBusy(true); setError('')
+    try { await api('/admin/bookings', { method: 'POST', body: { customerId: chosen.id, serviceId, extras: swarovski ? { swa: 1 } : {}, start: `${date}T${slot}` } }); onCreated() }
+    catch (e) { setError(e.message) }
+    setBusy(false)
+  }
+  return <section className="admin-booking-form"><div className="row"><div><span className="eyebrow">NUOVO APPUNTAMENTO</span><h3>Inserisci in agenda</h3></div><button type="button" className="o" onClick={onCancel}>Chiudi</button></div>
+    {!customer && <><label htmlFor="admin-customer-search">Cerca cliente</label><input id="admin-customer-search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Nome, telefono o email" />
+      <div className="admin-customer-options">{customers.slice(0, 6).map(item => <button type="button" className={chosen?.id === item.id ? 'on' : 'o'} key={item.id} onClick={() => setChosen(item)}>{item.name} · {item.phone}</button>)}</div></>}
+    {chosen && <p className="notice">Cliente: <b>{chosen.name}</b> · {chosen.phone}</p>}
+    <label htmlFor="admin-service">Trattamento</label><select id="admin-service" value={serviceId} onChange={e => setServiceId(e.target.value)}>{cat.services.map(item => <option key={item.id} value={item.id}>{item.name} · {item.minutes} min · {item.price} €</option>)}</select>
+    <label className="admin-extra-choice"><input type="checkbox" checked={swarovski} onChange={e => setSwarovski(e.target.checked)} /> Swarovski in omaggio (+5 min)</label>
+    <label htmlFor="admin-booking-date">Giorno</label><input id="admin-booking-date" type="date" min={today()} value={date} onChange={e => setDate(e.target.value)} />
+    <div className="slots">{slots.length ? slots.map(value => <button type="button" key={value} aria-pressed={slot === value} className={slot === value ? 'on' : 'o'} onClick={() => setSlot(value)}>{value}</button>) : <p className="mu slots-message">Nessun orario libero per questo trattamento.</p>}</div>
+    {error && <div className="inline-error" role="alert">{error}</div>}<button type="button" disabled={!chosen || !slot || busy} onClick={submit}>{busy ? 'Salvataggio…' : 'Conferma appuntamento'}</button>
+  </section>
+}
+
+function Agenda({ cat }) {
+  const [date, setDate] = useState(today()), [list, setList] = useState(null), [monthBookings, setMonthBookings] = useState([]), [month, setMonth] = useState(() => new Date(`${today()}T12:00:00`))
+  const [pend, setPend] = useState([]), [reschedules, setReschedules] = useState([]), [ed, setEd] = useState(null), [closures, setClosures] = useState([]), [error, setError] = useState(''), [showCreate, setShowCreate] = useState(false), [swapSelection, setSwapSelection] = useState([]), [swapBusy, setSwapBusy] = useState(false)
   const load = () => { setError(''); setList(null); setPend([]); setReschedules([]); setClosures([]); Promise.all([api('/admin/agenda?date=' + date), api('/admin/pending'), api('/admin/closures'), api('/admin/reschedules')]).then(([agenda, pending, closed, changes]) => { setList(agenda); setPend(pending); setClosures(closed); setReschedules(changes) }).catch(e => setError(e.message)) }
   useEffect(() => { load() }, [date])
-  const call = async (id, a, body) => { try { await api(`/admin/bookings/${id}/${a}`, { method: 'POST', body: body || {} }); setEd(null) } catch (e) { alert(e.message) } load() }
-  const decideReschedule = async (id, decision) => { try { await api(`/admin/reschedules/${id}/${decision}`, { method: 'POST' }); load() } catch (e) { alert(e.message) } }
-  const rej = id => confirm('Rifiutare / annullare?') && api('/bookings/' + id, { method: 'DELETE' }).then(load)
+  const year = month.getFullYear(), monthIndex = month.getMonth(), first = new Date(year, monthIndex, 1, 12), offset = (first.getDay() + 6) % 7
+  const count = new Date(year, monthIndex + 1, 0).getDate(), weeks = Math.ceil((offset + count) / 7)
+  const gridStart = new Date(year, monthIndex, 1 - offset, 12), gridEnd = new Date(year, monthIndex, weeks * 7 - offset, 12)
+  const keyOf = value => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+  useEffect(() => { const from = keyOf(gridStart), to = keyOf(gridEnd); api(`/admin/calendar?from=${from}&to=${to}`).then(setMonthBookings).catch(e => setError(e.message)) }, [year, monthIndex])
+  const bookingsByDay = monthBookings.reduce((map, booking) => { const key = booking.start.slice(0, 10); (map[key] ||= []).push(booking); return map }, {})
+  const days = Array.from({ length: weeks * 7 }, (_, index) => new Date(year, monthIndex, 1 - offset + index, 12))
+  const reloadMonth = () => api(`/admin/calendar?from=${keyOf(gridStart)}&to=${keyOf(gridEnd)}`).then(setMonthBookings).catch(e => setError(e.message))
+  const call = async (id, action, body) => { try { await api(`/admin/bookings/${id}/${action}`, { method: 'POST', body: body || {} }); setEd(null) } catch (e) { alert(e.message) } load(); reloadMonth() }
+  const decideReschedule = async (id, decision) => { try { await api(`/admin/reschedules/${id}/${decision}`, { method: 'POST' }); load(); reloadMonth() } catch (e) { alert(e.message) } }
+  const rej = id => confirm('Rifiutare / annullare?') && api('/bookings/' + id, { method: 'DELETE' }).then(() => { load(); reloadMonth() })
   const isClosed = closures.some(c => c.date === date)
   const toggleClosure = async () => { try { if (isClosed) await api('/admin/closures/' + date, { method: 'DELETE' }); else await api('/admin/closures/' + date, { method: 'PUT', body: { note: prompt('Motivo della chiusura (facoltativo)') || 'Chiusura' } }); load() } catch (e) { alert(e.message) } }
+  const toggleSwap = booking => setSwapSelection(current => current.some(item => item.id === booking.id) ? current.filter(item => item.id !== booking.id) : current.length < 2 ? [...current, booking] : [current[1], booking])
+  const swap = async () => { if (swapSelection.length !== 2) return; setSwapBusy(true); try { await api('/admin/bookings/swap', { method: 'POST', body: { firstId: swapSelection[0].id, secondId: swapSelection[1].id } }); setSwapSelection([]); load(); reloadMonth() } catch (e) { alert(e.message) } setSwapBusy(false) }
   const Item = b => <div className="card" key={b.id}>
     <div className="row"><h3>{b.start.slice(11, 16)}–{b.end.slice(11, 16)} · {b.customer}</h3><span className="badge">{STATUS[b.status]}</span></div>
-    <div className="mu">{new Date(b.start).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })} · {dur(b.minutes)}</div>
-    <div>{b.service}{b.extras ? ' + ' + b.extras : ''}</div>
+    <div className="mu">{new Date(b.start).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })} · {dur(b.minutes)}</div><div>{b.service}{b.extras ? ' + ' + b.extras : ''}</div>
     <div className="mu"><a href={'tel:' + b.phone} style={{ color: 'inherit' }}>{b.phone}</a> · {b.free ? 'GRATIS (fidelity) + extra ' : ''}{eur(b.price)}</div>
-    {ed?.id === b.id ? <div style={{ marginTop: 8 }}>
-      <div className="row"><input type="date" value={ed.date} onChange={e => setEd({ ...ed, date: e.target.value })} /><input type="time" step="1800" value={ed.time} onChange={e => setEd({ ...ed, time: e.target.value })} /></div>
-      <div className="row"><span className="mu">Durata (minuti)</span><input type="number" min="5" step="5" style={{ width: 100 }} value={ed.minutes} onChange={e => setEd({ ...ed, minutes: e.target.value })} /></div>
-      <div className="row" style={{ justifyContent: 'flex-start', marginTop: 6 }}>
-        <button onClick={() => call(b.id, 'confirm', { start: `${ed.date}T${ed.time}`, minutes: Number(ed.minutes) })}>Salva e conferma</button>
-        <button className="o" onClick={() => setEd(null)}>Chiudi</button></div>
-    </div> : (b.status === 'PENDING' || b.status === 'BOOKED') && <div className="row" style={{ marginTop: 8, justifyContent: 'flex-start', flexWrap: 'wrap' }}>
+    {ed?.id === b.id ? <div style={{ marginTop: 8 }}><div className="row"><input type="date" value={ed.date} onChange={e => setEd({ ...ed, date: e.target.value })} /><select value={ed.time} onChange={e => setEd({ ...ed, time: e.target.value })}>{['09:00','11:00','14:00','16:00','18:00'].map(time => <option key={time}>{time}</option>)}</select></div><div className="row"><span className="mu">Durata (minuti)</span><input type="number" min="5" step="5" style={{ width: 100 }} value={ed.minutes} onChange={e => setEd({ ...ed, minutes: e.target.value })} /></div><div className="row" style={{ justifyContent: 'flex-start', marginTop: 6 }}><button onClick={() => call(b.id, 'confirm', { start: `${ed.date}T${ed.time}`, minutes: Number(ed.minutes) })}>Salva e conferma</button><button className="o" onClick={() => setEd(null)}>Chiudi</button></div></div> : (b.status === 'PENDING' || b.status === 'BOOKED') && <div className="row appointment-actions" style={{ marginTop: 8, justifyContent: 'flex-start', flexWrap: 'wrap' }}>
       {b.status === 'PENDING' ? <button onClick={() => call(b.id, 'confirm')}>✓ Conferma</button> : <button onClick={() => call(b.id, 'done')}>✓ Fatto</button>}
       <button className="o" onClick={() => setEd({ id: b.id, date: b.start.slice(0, 10), time: b.start.slice(11, 16), minutes: b.minutes })}>Modifica</button>
-      {b.status === 'BOOKED' && <button className="o" onClick={() => call(b.id, 'noshow')}>Non venuta</button>}
-      <button className="o" onClick={() => rej(b.id)}>{b.status === 'PENDING' ? 'Rifiuta' : 'Annulla'}</button></div>}
+      {b.status === 'BOOKED' && new Date(b.start) > new Date() && <button className={swapSelection.some(item => item.id === b.id) ? '' : 'o'} onClick={() => toggleSwap(b)}>{swapSelection.some(item => item.id === b.id) ? '✓ Selezionato per scambio' : 'Scambia orario'}</button>}
+      {b.status === 'BOOKED' && <button className="o" onClick={() => call(b.id, 'noshow')}>Non venuta</button>}<button className="o" onClick={() => rej(b.id)}>{b.status === 'PENDING' ? 'Rifiuta' : 'Annulla'}</button></div>}
   </div>
-  return <main><Brand />
+  return <main className="admin-agenda"><Brand />
     {error && <div className="inline-error" role="alert"><span>{error}</span><button className="o" onClick={load}>Ricarica</button></div>}
     {reschedules.length > 0 && <section className="reschedule-admin"><span className="eyebrow">DA VALUTARE · {reschedules.length}</span><h2>Richieste di spostamento</h2>{reschedules.map(request => <article className="card reschedule-request" key={request.id}><div className="row"><h3>{request.customer} · {request.service}</h3><span className="badge">Proposta</span></div><p><b>Attuale:</b> {when(request.currentStart)}</p><p><b>Richiesto:</b> {when(request.requestedStart)}</p>{request.phone && <a href={'tel:' + request.phone}>Contatta {request.customer}</a>}<div className="reschedule-actions"><button onClick={() => decideReschedule(request.id, 'accept')}>Conferma nuovo orario</button><button className="o" onClick={() => decideReschedule(request.id, 'reject')}>Rifiuta proposta</button></div></article>)}</section>}
     {pend.length > 0 && <><h2>Da confermare ({pend.length})</h2>{pend.map(Item)}</>}
-    <h2>Agenda</h2>
-    <input type="date" value={date} onChange={e => setDate(e.target.value)} />
-    <button className="o" onClick={toggleClosure}>{isClosed ? 'Riapri questa giornata' : 'Segna come giornata di chiusura'}</button>
-    {isClosed && <div className="sum">Giornata chiusa · {closures.find(c => c.date === date)?.note}</div>}
-    {!list && !error ? <div className="loading-card"><span className="spinner" />Carico l’agenda…</div> : list && !list.filter(b => b.status !== 'PENDING').length ? <div className="empty-state compact-empty"><h3>Giornata libera</h3><p className="mu">Non ci sono appuntamenti confermati per questa data.</p></div> : list?.filter(b => b.status !== 'PENDING').map(Item)}
+    <div className="agenda-heading"><div><span className="eyebrow">PIANIFICAZIONE</span><h2>Calendario appuntamenti</h2></div><button onClick={() => setShowCreate(value => !value)}>{showCreate ? 'Chiudi' : '+ Nuovo appuntamento'}</button></div>
+    {showCreate && <AdminAppointmentForm cat={cat} initialDate={date} onCancel={() => setShowCreate(false)} onCreated={() => { setShowCreate(false); load(); reloadMonth() }} />}
+    <section className="month-calendar" aria-label="Calendario mensile"><div className="month-calendar-head"><button className="o" aria-label="Mese precedente" onClick={() => setMonth(new Date(year, monthIndex - 1, 1, 12))}>‹</button><h3>{month.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })}</h3><button className="o" aria-label="Mese successivo" onClick={() => setMonth(new Date(year, monthIndex + 1, 1, 12))}>›</button><button className="o" onClick={() => { setMonth(new Date(`${today()}T12:00:00`)); setDate(today()) }}>Oggi</button></div>
+      <div className="calendar-grid calendar-weekdays">{['Lun','Mar','Mer','Gio','Ven','Sab','Dom'].map(day => <span key={day}>{day}</span>)}</div><div className="calendar-grid">{days.map(day => { const key = keyOf(day), appointments = bookingsByDay[key] || []; return <button type="button" key={key} className={`calendar-day${day.getMonth() !== monthIndex ? ' outside' : ''}${date === key ? ' selected' : ''}${[0,6].includes((day.getDay()+6)%7) ? ' weekend' : ''}`} onClick={() => setDate(key)} aria-label={`${day.toLocaleDateString('it-IT')} · ${appointments.length} appuntamenti`}><span className="calendar-day-number">{day.getDate()}</span>{appointments.slice(0, 2).map(item => <span className={`calendar-event ${item.status.toLowerCase()}`} key={item.id}><b>{item.start.slice(11,16)}</b> {item.customer.split(' ')[0]}</span>)}{appointments.length > 2 && <small className="calendar-more">+{appointments.length - 2} altri</small>}</button> })}</div></section>
+    <div className="agenda-day-heading"><div><span className="eyebrow">APPUNTAMENTI DEL</span><h2>{new Date(`${date}T12:00:00`).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</h2></div><input aria-label="Scegli giorno" type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+    {swapSelection.length > 0 && <section className="swap-panel"><div><b>Scambio appuntamenti</b><p className="mu">Seleziona due clienti, anche in giorni diversi. Gli orari verranno invertiti insieme.</p>{swapSelection.map(item => <span className="swap-chip" key={item.id}>{item.customer} · {when(item.start)}</span>)}</div><div className="row"><button disabled={swapSelection.length !== 2 || swapBusy} onClick={swap}>{swapBusy ? 'Scambio…' : 'Scambia i due orari'}</button><button className="o" onClick={() => setSwapSelection([])}>Annulla</button></div></section>}
+    <button className="o closure-toggle" onClick={toggleClosure}>{isClosed ? 'Riapri questa giornata' : 'Segna come giornata di chiusura'}</button>{isClosed && <div className="sum">Giornata chiusa · {closures.find(c => c.date === date)?.note}</div>}
+    {!list && !error ? <div className="loading-card"><span className="spinner" />Carico l’agenda…</div> : list && !list.filter(b => b.status !== 'PENDING').length ? <div className="empty-state compact-empty"><h3>Giornata libera</h3><p className="mu">Non ci sono appuntamenti per questa data.</p></div> : list?.filter(b => b.status !== 'PENDING').map(Item)}
   </main>
 }
 
@@ -369,8 +402,9 @@ function Report() {
   </main>
 }
 
-function Customers() {
+function Customers({ cat }) {
   const [query, setQuery] = useState(''), [results, setResults] = useState([]), [selected, setSelected] = useState(null), [notes, setNotes] = useState(''), [message, setMessage] = useState(''), [busy, setBusy] = useState(false)
+  const [creating, setCreating] = useState(false)
   const search = async value => {
     setBusy(true); setMessage(''); setSelected(null); setNotes(''); setResults([])
     try { setResults(await api('/admin/customers?q=' + encodeURIComponent(value))); }
@@ -397,6 +431,8 @@ function Customers() {
     <div className="customer-layout"><section aria-label="Elenco clienti">{results.map(c => <button type="button" className={'card customer-result' + (selected?.customer.id === c.id ? ' on' : '')} key={c.id} onClick={() => open(c)}><b>{c.name}</b><span>{c.phone}</span><span>{c.email || 'Email non inserita'}</span><small>{c.totalVisits} visite · {c.stamps} timbri</small></button>)}{!results.length && <p className="mu">{busy ? 'Caricamento…' : 'Nessuna cliente trovata.'}</p>}</section>
       {selected && <section className="card customer-profile"><div className="row"><h3>{selected.customer.name}</h3><span className="badge">{selected.customer.totalVisits} visite</span></div><a href={'tel:' + selected.customer.phone}>{selected.customer.phone}</a>{selected.customer.email && <a href={'mailto:' + selected.customer.email}>{selected.customer.email}</a>}
         <p className="mu">Tessera: {selected.customer.stamps}/{selected.customer.goal} · omaggi usati: {selected.customer.freeUsed}</p>
+        <button type="button" onClick={() => setCreating(value => !value)}>{creating ? 'Chiudi' : '+ Prenota per questa cliente'}</button>
+        {creating && <AdminAppointmentForm cat={cat} customer={selected.customer} initialDate={today()} onCancel={() => setCreating(false)} onCreated={() => { setCreating(false); setMessage('Appuntamento inserito e confermato.'); open(results.find(item => item.id === selected.customer.id) || selected.customer) }} />}
         <label htmlFor="customer-notes">Note interne</label><textarea id="customer-notes" maxLength={4000} rows={4} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Preferenze o informazioni utili per il prossimo appuntamento" /><button disabled={busy} onClick={save}>Salva note</button>
         <h3 style={{ marginTop: 22 }}>Storico appuntamenti</h3>{selected.bookings.length ? selected.bookings.map(b => <article className="customer-booking" key={b.id}><b>{when(b.start)}</b><span>{b.service}{b.extras ? ' · ' + b.extras : ''}</span><small>{STATUS[b.status]} · {b.price} €</small></article>) : <p className="mu">Nessun appuntamento registrato.</p>}
       </section>}
@@ -433,8 +469,8 @@ export default function App() {
     {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}
     {tab === 'mine' && <Mine refresh={refresh} store={store} onBook={() => setTab('book')} />}
     {tab === 'card' && <Card user={user} />}
-    {tab === 'agenda' && <Agenda />}
-    {tab === 'customers' && <Customers />}
+    {tab === 'agenda' && <Agenda cat={cat} />}
+    {tab === 'customers' && <Customers cat={cat} />}
     {tab === 'report' && <Report />}
     {tab === 'account' && <Account user={user} refresh={refresh} onLogout={logout} install={install} />}
     <StoreInfo info={store} />

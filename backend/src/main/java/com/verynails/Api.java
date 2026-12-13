@@ -25,6 +25,8 @@ public class Api {
   public record AccountDelete(String currentPassword) {}
   public record Edit(String start, Integer minutes) {}
   public record Book(String serviceId, Map<String, Integer> extras, String start) {}
+  public record AdminBook(Long customerId, String serviceId, Map<String, Integer> extras, String start) {}
+  public record Swap(Long firstId, Long secondId) {}
   public record Reschedule(String start) {}
   public record UserView(Long id, String name, String phone, String email, String role, int stamps, int goal, int freeUsed, int totalVisits, boolean freeEligible) {}
   public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone, String rescheduleStatus, String requestedStart) {}
@@ -203,18 +205,22 @@ public class Api {
   private static boolean active(Booking b) { return b.status.equals("BOOKED") || b.status.equals("PENDING"); }
 
   private List<String> freeSlots(LocalDate d, int minutes) {
-    return freeSlots(d, minutes, null);
+    return freeSlots(d, minutes, (Long) null);
   }
 
   private List<String> freeSlots(LocalDate d, int minutes, Long ignoreBookingId) {
+    return freeSlots(d, minutes, ignoreBookingId == null ? Set.of() : Set.of(ignoreBookingId));
+  }
+
+  private List<String> freeSlots(LocalDate d, int minutes, Set<Long> ignoreBookingIds) {
     List<String> out = new ArrayList<>();
     if (d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY || minutes <= 0 || closedDates.existsById(d)) return out;
     var busy = bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream()
-      .filter(b -> !Objects.equals(b.id, ignoreBookingId))
+      .filter(b -> !ignoreBookingIds.contains(b.id))
       .filter(Api::active).toList();
     LocalDateTime now = LocalDateTime.now(ROME);
-    for (int m = Catalog.OPEN; m <= Catalog.LAST_START; m += Catalog.STEP) {
-      if (!Catalog.withinOpeningHours(m, minutes)) continue;
+    for (int m : Catalog.APPOINTMENT_STARTS) {
+      if (!Catalog.withinAppointmentHours(m, minutes)) continue;
       LocalDateTime s = d.atStartOfDay().plusMinutes(m), e = s.plusMinutes(Catalog.blocked(minutes));
       if (s.isBefore(now)) continue;
       if (busy.stream().noneMatch(b -> b.startAt.isBefore(e) && b.endAt.isAfter(s))) out.add(s.toLocalTime().toString());
@@ -228,23 +234,82 @@ public class Api {
     return freeSlots(parseDate(date), minutes);
   }
 
+  @GetMapping("/admin/calendar")
+  public List<BookingView> adminCalendar(@RequestAttribute("user") AppUser a, @RequestParam String from, @RequestParam String to) {
+    admin(a);
+    LocalDate first = parseDate(from), last = parseDate(to);
+    if (last.isBefore(first) || last.isAfter(first.plusDays(42))) throw err(BAD_REQUEST, "Intervallo calendario non valido");
+    return bookings.findByStartAtBetweenOrderByStartAt(first.atStartOfDay(), last.plusDays(1).atStartOfDay()).stream()
+      .filter(Api::active).map(this::view).toList();
+  }
+
+  @PostMapping("/admin/bookings") @Transactional
+  public BookingView createForCustomer(@RequestAttribute("user") AppUser a, @RequestBody AdminBook b) {
+    admin(a);
+    if (b == null || b.customerId() == null || b.serviceId() == null || b.start() == null) throw err(BAD_REQUEST, "Seleziona cliente, trattamento e orario");
+    lockBookingWrites();
+    AppUser customer = users.findById(b.customerId()).filter(u -> "CLIENT".equals(u.role)).orElseThrow(() -> err(NOT_FOUND, "Cliente non trovato"));
+    Item service = Catalog.find(Catalog.SERVICES, b.serviceId());
+    if (service == null) throw err(BAD_REQUEST, "Trattamento non valido");
+    int minutes = service.minutes(), price = service.price(), bonusMinutes = 0; StringBuilder extras = new StringBuilder();
+    if (b.extras() != null) for (var entry : b.extras().entrySet()) {
+      Item extra = Catalog.find(Catalog.EXTRAS, entry.getKey());
+      int quantity = extra == null || entry.getValue() == null ? 0 : Math.max(0, Math.min(entry.getValue(), extra.maxQty()));
+      if (quantity == 0) continue;
+      minutes += extra.minutes() * quantity; if ("swa".equals(extra.id())) bonusMinutes += extra.minutes() * quantity; price += extra.price() * quantity;
+      extras.append(extra.id()).append(':').append(quantity).append(',');
+    }
+    minutes = Math.min(minutes - bonusMinutes, Catalog.cap(service)) + bonusMinutes;
+    LocalDateTime start;
+    try { start = LocalDateTime.parse(b.start()); } catch (RuntimeException e) { throw err(BAD_REQUEST, "Data non valida"); }
+    if (!freeSlots(start.toLocalDate(), minutes).contains(start.toLocalTime().toString())) throw err(CONFLICT, "Orario non disponibile: scegline un altro");
+    boolean free = freeEligible(customer); if (free) price -= service.price();
+    Booking booking = new Booking(); booking.userId = customer.id; booking.serviceId = service.id(); booking.extras = extras.toString();
+    booking.startAt = start; booking.minutes = minutes; booking.endAt = start.plusMinutes(Catalog.blocked(minutes)); booking.price = price; booking.free = free; booking.status = "BOOKED";
+    Booking saved = bookings.save(booking);
+    notifier.update(customer.email, customer.name, "Appuntamento inserito dal negozio", service.name() + " · " + formatStart(start));
+    return view(saved);
+  }
+
+  @PostMapping("/admin/bookings/swap") @Transactional
+  public Map<String, Boolean> swapAppointments(@RequestAttribute("user") AppUser a, @RequestBody Swap body) {
+    admin(a);
+    if (body == null || body.firstId() == null || body.secondId() == null || body.firstId().equals(body.secondId())) throw err(BAD_REQUEST, "Seleziona due appuntamenti diversi");
+    lockBookingWrites();
+    Booking first = bookings.findById(body.firstId()).orElseThrow(() -> err(NOT_FOUND, "Primo appuntamento non trovato"));
+    Booking second = bookings.findById(body.secondId()).orElseThrow(() -> err(NOT_FOUND, "Secondo appuntamento non trovato"));
+    if (Objects.equals(first.userId, second.userId)) throw err(BAD_REQUEST, "Scegli appuntamenti di due clienti diversi");
+    LocalDateTime now = LocalDateTime.now(ROME);
+    if (!"BOOKED".equals(first.status) || !"BOOKED".equals(second.status) || !first.startAt.isAfter(now) || !second.startAt.isAfter(now))
+      throw err(CONFLICT, "Puoi scambiare solo due appuntamenti futuri confermati");
+    Set<Long> ignored = Set.of(first.id, second.id);
+    LocalDateTime firstNew = second.startAt, secondNew = first.startAt;
+    if (!freeSlots(firstNew.toLocalDate(), first.minutes, ignored).contains(firstNew.toLocalTime().toString()) ||
+        !freeSlots(secondNew.toLocalDate(), second.minutes, ignored).contains(secondNew.toLocalTime().toString()))
+      throw err(CONFLICT, "Lo scambio non è compatibile con orari, chiusure o durata dei trattamenti");
+    first.startAt = firstNew; first.endAt = firstNew.plusMinutes(Catalog.blocked(first.minutes)); first.reminderClaimedAt = null; first.reminderSentAt = null;
+    second.startAt = secondNew; second.endAt = secondNew.plusMinutes(Catalog.blocked(second.minutes)); second.reminderClaimedAt = null; second.reminderSentAt = null;
+    bookings.saveAll(List.of(first, second));
+    users.findById(first.userId).ifPresent(c -> notifier.update(c.email, c.name, "Appuntamento spostato", formatStart(firstNew)));
+    users.findById(second.userId).ifPresent(c -> notifier.update(c.email, c.name, "Appuntamento spostato", formatStart(secondNew)));
+    return Map.of("ok", true);
+  }
+
   @PostMapping("/bookings") @Transactional
   public BookingView create(@RequestAttribute("user") AppUser u, @RequestBody Book b) {
     if (b == null || b.serviceId() == null || b.start() == null) throw err(BAD_REQUEST, "Seleziona un servizio e un orario");
     lockBookingWrites(); // evita doppie prenotazioni concorrenti
     Item s = Catalog.find(Catalog.SERVICES, b.serviceId());
     if (s == null) throw err(BAD_REQUEST, "Servizio non valido");
-    int min = s.minutes(), price = s.price();
+    int min = s.minutes(), price = s.price(), bonusMinutes = 0;
     StringBuilder ex = new StringBuilder();
     if (b.extras() != null) for (var e : b.extras().entrySet()) {
       Item x = Catalog.find(Catalog.EXTRAS, e.getKey());
-      if (x != null && x.price() == 0 && e.getValue() != null && e.getValue() > 0 && x.note().toLowerCase().contains("prezzo da definire"))
-        throw err(BAD_REQUEST, "Questo extra non è prenotabile online finché non viene definito il prezzo");
       int q = (x == null || e.getValue() == null) ? 0 : Math.min(e.getValue(), x.maxQty());
       if (q <= 0) continue;
-      min += x.minutes() * q; price += x.price() * q; ex.append(x.id()).append(':').append(q).append(',');
+      min += x.minutes() * q; if ("swa".equals(x.id())) bonusMinutes += x.minutes() * q; price += x.price() * q; ex.append(x.id()).append(':').append(q).append(',');
     }
-    min = Math.min(min, Catalog.cap(s));
+    min = Math.min(min - bonusMinutes, Catalog.cap(s)) + bonusMinutes;
     LocalDateTime start;
     try { start = LocalDateTime.parse(b.start()); } catch (Exception e) { throw err(BAD_REQUEST, "Data non valida"); }
     if (!freeSlots(start.toLocalDate(), min).contains(start.toLocalTime().toString()))
