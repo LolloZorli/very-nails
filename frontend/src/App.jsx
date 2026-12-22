@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { parseAuthResponse } from './authResponse.js'
 import { canUseFreeTreatment } from './userBenefits.js'
 
@@ -20,8 +20,35 @@ async function api(path, { method = 'GET', body } = {}) {
 }
 const eur = n => n + ' €'
 const dur = m => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ' ' + (m % 60) + ' min' : ''}` : `${m} min`)
-const when = s => new Date(s).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
-const today = () => new Date().toLocaleDateString('sv')
+const when = s => new Date(s).toLocaleString('it-IT', { timeZone: 'Europe/Rome', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' })
+const bookingTotals = (service, extras, catalog) => {
+  if (!service) return { minutes: 0, price: 0 }
+  let minutes = service.minutes, price = service.price, bonus = 0
+  for (const extra of catalog) {
+    const quantity = extras[extra.id] || 0
+    minutes += extra.minutes * quantity; price += extra.price * quantity
+    if (extra.id === 'swa') bonus += extra.minutes * quantity
+  }
+  const cap = service.id.startsWith('ric') ? 120 : service.id.startsWith('rit') ? 80 : 999
+  return { minutes: Math.min(minutes - bonus, cap) + bonus, price }
+}
+function useAvailableSlots(date, minutes, enabled = true) {
+  const [slots, setSlots] = useState([]), [loading, setLoading] = useState(false), [error, setError] = useState(''), [revision, setRevision] = useState(0)
+  const reload = useCallback(() => setRevision(value => value + 1), [])
+  useEffect(() => {
+    let active = true
+    setSlots([]); setError('')
+    if (!enabled || !date || !minutes) { setLoading(false); return () => { active = false } }
+    setLoading(true)
+    api(`/slots?date=${encodeURIComponent(date)}&minutes=${minutes}`)
+      .then(result => { if (active) setSlots(result) })
+      .catch(problem => { if (active) setError(problem.message) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [date, minutes, enabled, revision])
+  return { slots, loading, error, reload }
+}
 const STATUS = { PENDING: 'In attesa di conferma', BOOKED: 'Confermata', DONE: 'Completata', CANCELLED: 'Annullata', NOSHOW: 'Non presentata' }
 const calendarDate = value => new Date(value).toISOString().replaceAll('-', '').replaceAll(':', '').replace(/\.\d{3}Z$/, 'Z')
 const addToCalendar = booking => {
@@ -104,7 +131,7 @@ function InstallApp({ install }) {
 }
 
 function Auth({ onDone, install }) {
-  const [reg, setReg] = useState(false), [forgot, setForgot] = useState(false), [f, setF] = useState({ name: '', phone: '', identifier: '', email: '', password: '' }), [err, setErr] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
+  const [reg, setReg] = useState(false), [forgot, setForgot] = useState(false), [awaitingVerification, setAwaitingVerification] = useState(false), [f, setF] = useState({ name: '', phone: '', identifier: '', email: '', password: '' }), [err, setErr] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
   const go = async () => {
     setBusy(true); setErr(''); setNotice('')
@@ -112,10 +139,22 @@ function Auth({ onDone, install }) {
       if (forgot) { await api('/auth/password/forgot', { method: 'POST', body: { email: f.email } }); setNotice('Se l’indirizzo è associato a un account, riceverai un link per reimpostare la password.'); }
       else {
         const d = await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: reg ? f : { identifier: f.identifier.trim(), password: f.password } })
+        if (d.verificationRequired) {
+          setAwaitingVerification(true)
+          setNotice(d.emailSent ? 'Account creato. Controlla la tua email e apri il link di verifica prima di accedere.' : 'Account creato, ma l’email non è partita. Controlla la configurazione email del negozio o chiedi un nuovo link più tardi.')
+          setBusy(false)
+          return
+        }
         const { token, user } = parseAuthResponse(d)
         onDone(token, user)
       }
     }
+    catch (e) { setErr(e.message) }
+    setBusy(false)
+  }
+  const resendVerification = async () => {
+    setBusy(true); setErr('')
+    try { await api('/auth/email/resend', { method: 'POST', body: { email: f.email } }); setNotice('Se l’account richiede la verifica, riceverai un nuovo link via email.') }
     catch (e) { setErr(e.message) }
     setBusy(false)
   }
@@ -127,14 +166,25 @@ function Auth({ onDone, install }) {
     {!forgot && <><label htmlFor="auth-password">Password</label><input id="auth-password" type="password" autoComplete={reg ? 'new-password' : 'current-password'} placeholder={reg ? 'Almeno 10 caratteri' : 'La tua password'} value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} /></>}
     {err && <div className="err">{err}</div>}
     {notice && <p className="notice" role="status">{notice}</p>}
-    <button type="button" style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{busy ? 'Attendi…' : forgot ? 'Invia link di recupero' : reg ? 'Crea account' : 'Accedi'}</button>
+    {!awaitingVerification && <button type="button" style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={go}>{busy ? 'Attendi…' : forgot ? 'Invia link di recupero' : reg ? 'Crea account' : 'Accedi'}</button>}
+    {awaitingVerification && <button type="button" className="o" style={{ width: '100%', marginTop: 8 }} disabled={busy} onClick={resendVerification}>{busy ? 'Attendi…' : 'Invia di nuovo il link'}</button>}
     {!reg && !forgot && <p className="mu" style={{ textAlign: 'center' }}><a href="#" onClick={e => { e.preventDefault(); setForgot(true); setErr(''); setNotice('') }}>Password dimenticata?</a></p>}
     <p className="mu" style={{ textAlign: 'center' }}>
       {forgot ? 'Ti ricordi la password?' : reg ? 'Hai già un account?' : 'Prima volta qui?'}{' '}
-      <a href="#" onClick={e => { e.preventDefault(); setForgot(false); setReg(forgot ? false : !reg); setErr(''); setNotice('') }}>{forgot || reg ? 'Accedi' : 'Registrati'}</a>
+      <a href="#" onClick={e => { e.preventDefault(); setForgot(false); setReg(forgot ? false : !reg); setAwaitingVerification(false); setErr(''); setNotice('') }}>{forgot || reg ? 'Accedi' : 'Registrati'}</a>
     </p>
     <InstallApp install={install} />
   </main>
+}
+
+function EmailVerify({ token, onDone }) {
+  const [state, setState] = useState('loading'), [message, setMessage] = useState('')
+  useEffect(() => {
+    api('/auth/email/verify', { method: 'POST', body: { token } })
+      .then(() => { setState('success'); setMessage('Email verificata. Ora puoi accedere al tuo account.') })
+      .catch(error => { setState('error'); setMessage(error.message) })
+  }, [token])
+  return <main className="auth-main"><Brand /><h2>{state === 'loading' ? 'Verifica email' : state === 'success' ? 'Email verificata' : 'Link non valido'}</h2><p className="mu" role="status">{state === 'loading' ? 'Controllo il link…' : message}</p>{state !== 'loading' && <button style={{ width: '100%' }} onClick={onDone}>Vai all’accesso</button>}</main>
 }
 
 function PasswordReset({ token, onDone }) {
@@ -155,19 +205,12 @@ function PasswordReset({ token, onDone }) {
 }
 
 function Book({ cat, user, done }) {
-  const [sid, setSid] = useState(null), [step, setStep] = useState(1), [ex, setEx] = useState({}), [date, setDate] = useState(today()), [slots, setSlots] = useState([]), [slotsBusy, setSlotsBusy] = useState(false), [slotsError, setSlotsError] = useState(''), [slot, setSlot] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const [sid, setSid] = useState(null), [step, setStep] = useState(1), [ex, setEx] = useState({}), [date, setDate] = useState(today()), [slot, setSlot] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   const svc = cat.services.find(s => s.id === sid)
-  let m = svc?.minutes || 0, p = svc?.price || 0
-  for (const x of cat.extras) { const q = ex[x.id] || 0; m += x.minutes * q; p += x.price * q }
-  if (svc) { const bonus = cat.extras.filter(x => x.id === 'swa').reduce((sum, x) => sum + x.minutes * (ex[x.id] || 0), 0); m = Math.min(m - bonus, svc.id.startsWith('ric') ? 120 : svc.id.startsWith('rit') ? 80 : 999) + bonus }
+  const { minutes: m, price: p } = bookingTotals(svc, ex, cat.extras)
+  const { slots, loading: slotsBusy, error: slotsError, reload: load } = useAvailableSlots(date, m, step === 3 && !!svc)
   const free = svc && canUseFreeTreatment(user), total = free ? p - svc.price : p
-  const load = useCallback(() => {
-    if (!svc) return
-    setSlotsBusy(true)
-    setSlotsError('')
-    api(`/slots?date=${date}&minutes=${m}`).then(setSlots).catch(e => { setSlots([]); setSlotsError(e.message) }).finally(() => setSlotsBusy(false))
-  }, [sid, date, m])
-  useEffect(() => { setSlot(null); load() }, [load])
+  useEffect(() => { setSlot(null) }, [sid, date, m])
   const go = async () => {
     setBusy(true); setErr('')
     try { await api('/bookings', { method: 'POST', body: { serviceId: sid, extras: ex, start: `${date}T${slot}` } }); done() }
@@ -235,12 +278,9 @@ function Mine({ refresh, store, onBook }) {
 }
 
 function ReschedulePicker({ booking, onCancel, onSubmitted }) {
-  const [date, setDate] = useState(today()), [slots, setSlots] = useState([]), [slot, setSlot] = useState(''), [loading, setLoading] = useState(false), [sending, setSending] = useState(false), [error, setError] = useState(''), [submitError, setSubmitError] = useState('')
-  const load = useCallback(() => {
-    setLoading(true); setSlot(''); setError('')
-    api(`/slots?date=${date}&minutes=${booking.minutes}`).then(setSlots).catch(e => { setSlots([]); setError(e.message) }).finally(() => setLoading(false))
-  }, [date, booking.id, booking.minutes])
-  useEffect(() => { load() }, [load])
+  const [date, setDate] = useState(today()), [slot, setSlot] = useState(''), [sending, setSending] = useState(false), [submitError, setSubmitError] = useState('')
+  const { slots, loading, error, reload: load } = useAvailableSlots(date, booking.minutes)
+  useEffect(() => { setSlot(''); setSubmitError('') }, [date, booking.id])
   const submit = async () => {
     if (!slot) return
     setSending(true); setSubmitError('')
@@ -272,7 +312,8 @@ function Card({ user }) {
 
 function Account({ user, refresh, onLogout, install }) {
   const [email, setEmail] = useState(user.email || ''), [oldPw, setOldPw] = useState(''), [newPw, setNewPw] = useState(''), [msg, setMsg] = useState(''), [deleting, setDeleting] = useState(false), [deleteOpen, setDeleteOpen] = useState(false), [deletePassword, setDeletePassword] = useState(''), [exporting, setExporting] = useState(false)
-  const saveEmail = async () => { try { await api('/me/email', { method: 'PUT', body: { email } }); await refresh(); setMsg('Email aggiornata.') } catch (e) { setMsg(e.message) } }
+  const saveEmail = async () => { try { const updated = await api('/me/email', { method: 'PUT', body: { email } }); await refresh(); setMsg(updated.emailVerified ? 'Email aggiornata.' : 'Email aggiornata: verifica il nuovo indirizzo dal link che ti abbiamo inviato.') } catch (e) { setMsg(e.message) } }
+  const resendVerification = async () => { try { await api('/auth/email/resend', { method: 'POST', body: { email: user.email } }); setMsg('Se l’email richiede verifica, riceverai un nuovo link.') } catch (e) { setMsg(e.message) } }
   const savePassword = async () => { try { const result = await api('/me/password', { method: 'PUT', body: { currentPassword: oldPw, newPassword: newPw } }); if (result.token) localStorage.setItem('tk', result.token); setOldPw(''); setNewPw(''); setMsg('Password aggiornata.') } catch (e) { setMsg(e.message) } }
   const exportData = async () => {
     setExporting(true); setMsg('')
@@ -293,6 +334,7 @@ function Account({ user, refresh, onLogout, install }) {
   }
   return <main><Brand /><p className="eyebrow">IMPOSTAZIONI PERSONALI</p><h2>Account</h2><div className="card"><b>{user.name}</b><div className="mu">{user.phone}</div>
     <label>Email per le comunicazioni</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} /><button className="o" onClick={saveEmail}>Aggiorna email</button>
+    {!user.emailVerified && <div className="inline-error" role="status"><span>Indirizzo email da verificare.</span><button className="o" onClick={resendVerification}>Invia nuovo link</button></div>}
     <h3 style={{ marginTop: 18 }}>Cambia password</h3><input type="password" placeholder="Password attuale" value={oldPw} onChange={e => setOldPw(e.target.value)} />
     <input type="password" placeholder="Nuova password (almeno 10 caratteri)" value={newPw} onChange={e => setNewPw(e.target.value)} /><button onClick={savePassword}>Aggiorna password</button>
     {msg && <p className="mu" role="status">{msg}</p>}</div>
@@ -312,26 +354,37 @@ function StoreInfo({ info }) {
 
 function AdminAppointmentForm({ cat, customer, initialDate, onCancel, onCreated }) {
   const [query, setQuery] = useState(''), [customers, setCustomers] = useState(customer ? [customer] : []), [chosen, setChosen] = useState(customer || null)
-  const [serviceId, setServiceId] = useState(cat.services[0]?.id || ''), [date, setDate] = useState(initialDate || today()), [swarovski, setSwarovski] = useState(false)
-  const [slots, setSlots] = useState([]), [slot, setSlot] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const service = cat.services.find(item => item.id === serviceId), minutes = (service?.minutes || 0) + (swarovski ? 5 : 0)
-  useEffect(() => { let alive = true; api('/admin/customers?q=' + encodeURIComponent(query)).then(items => { if (alive) setCustomers(items) }).catch(e => { if (alive) setError(e.message) }); return () => { alive = false } }, [query])
-  useEffect(() => { if (!service) return; let alive = true; setSlot(''); setSlots([]); api(`/slots?date=${date}&minutes=${minutes}`).then(items => { if (alive) setSlots(items) }).catch(e => { if (alive) setError(e.message) }); return () => { alive = false } }, [date, minutes, serviceId])
+  const [serviceId, setServiceId] = useState(cat.services[0]?.id || ''), [date, setDate] = useState(initialDate || today()), [extras, setExtras] = useState({})
+  const [slot, setSlot] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [searchError, setSearchError] = useState(''), [searching, setSearching] = useState(false)
+  const service = cat.services.find(item => item.id === serviceId), { minutes, price } = bookingTotals(service, extras, cat.extras)
+  const { slots, loading: slotsLoading, error: slotsError, reload: reloadSlots } = useAvailableSlots(date, minutes, !!service)
+  useEffect(() => {
+    if (customer) return
+    let active = true
+    setSearching(true); setSearchError(''); setCustomers([])
+    const timer = window.setTimeout(() => {
+      api('/admin/customers?q=' + encodeURIComponent(query)).then(items => { if (active) setCustomers(items) })
+        .catch(e => { if (active) setSearchError(e.message) }).finally(() => { if (active) setSearching(false) })
+    }, 250)
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [query, customer])
+  useEffect(() => { setSlot('') }, [date, minutes, serviceId])
   const submit = async () => {
     if (!chosen || !serviceId || !slot) return
     setBusy(true); setError('')
-    try { await api('/admin/bookings', { method: 'POST', body: { customerId: chosen.id, serviceId, extras: swarovski ? { swa: 1 } : {}, start: `${date}T${slot}` } }); onCreated() }
+    try { await api('/admin/bookings', { method: 'POST', body: { customerId: chosen.id, serviceId, extras, start: `${date}T${slot}` } }); onCreated() }
     catch (e) { setError(e.message) }
     setBusy(false)
   }
   return <section className="admin-booking-form"><div className="row"><div><span className="eyebrow">NUOVO APPUNTAMENTO</span><h3>Inserisci in agenda</h3></div><button type="button" className="o" onClick={onCancel}>Chiudi</button></div>
-    {!customer && <><label htmlFor="admin-customer-search">Cerca cliente</label><input id="admin-customer-search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Nome, telefono o email" />
-      <div className="admin-customer-options">{customers.slice(0, 6).map(item => <button type="button" className={chosen?.id === item.id ? 'on' : 'o'} key={item.id} onClick={() => setChosen(item)}>{item.name} · {item.phone}</button>)}</div></>}
+    {!customer && <><label htmlFor="admin-customer-search">Cerca cliente</label><input id="admin-customer-search" value={query} onChange={e => { setQuery(e.target.value); setChosen(null) }} placeholder="Nome, telefono o email" />
+      <div className="admin-customer-options">{searching ? <p className="mu">Cerco le clienti…</p> : searchError ? <p role="alert">{searchError}</p> : customers.length ? customers.map(item => <button type="button" className={chosen?.id === item.id ? 'on' : 'o'} key={item.id} onClick={() => setChosen(item)}>{item.name} · {item.phone}</button>) : <p className="mu">Nessuna cliente trovata.</p>}</div></>}
     {chosen && <p className="notice">Cliente: <b>{chosen.name}</b> · {chosen.phone}</p>}
     <label htmlFor="admin-service">Trattamento</label><select id="admin-service" value={serviceId} onChange={e => setServiceId(e.target.value)}>{cat.services.map(item => <option key={item.id} value={item.id}>{item.name} · {item.minutes} min · {item.price} €</option>)}</select>
-    <label className="admin-extra-choice"><input type="checkbox" checked={swarovski} onChange={e => setSwarovski(e.target.checked)} /> Swarovski in omaggio (+5 min)</label>
+    <fieldset className="admin-extras"><legend>Extra</legend>{cat.extras.map(extra => <label className="admin-extra-choice" key={extra.id}><span>{extra.name} · {extra.price ? `${extra.price} €` : 'omaggio'} · +{extra.minutes} min</span>{extra.maxQty === 1 ? <input type="checkbox" checked={!!extras[extra.id]} onChange={e => setExtras(current => ({ ...current, [extra.id]: e.target.checked ? 1 : 0 }))} /> : <select value={extras[extra.id] || 0} onChange={e => setExtras(current => ({ ...current, [extra.id]: Number(e.target.value) }))}>{Array.from({ length: extra.maxQty + 1 }, (_, n) => <option key={n} value={n}>{n}</option>)}</select>}</label>)}</fieldset>
+    <p className="mu">Durata {dur(minutes)} · Totale da {eur(price)}</p>
     <label htmlFor="admin-booking-date">Giorno</label><input id="admin-booking-date" type="date" min={today()} value={date} onChange={e => setDate(e.target.value)} />
-    <div className="slots">{slots.length ? slots.map(value => <button type="button" key={value} aria-pressed={slot === value} className={slot === value ? 'on' : 'o'} onClick={() => setSlot(value)}>{value}</button>) : <p className="mu slots-message">Nessun orario libero per questo trattamento.</p>}</div>
+    <div className="slots">{slotsLoading ? <p className="mu slots-message">Cerco gli orari…</p> : slotsError ? <div className="slots-message slots-error"><span>{slotsError}</span><button type="button" className="o" onClick={reloadSlots}>Riprova</button></div> : slots.length ? slots.map(value => <button type="button" key={value} aria-pressed={slot === value} className={slot === value ? 'on' : 'o'} onClick={() => setSlot(value)}>{value}</button>) : <p className="mu slots-message">Nessun orario libero per questo trattamento.</p>}</div>
     {error && <div className="inline-error" role="alert">{error}</div>}<button type="button" disabled={!chosen || !slot || busy} onClick={submit}>{busy ? 'Salvataggio…' : 'Conferma appuntamento'}</button>
   </section>
 }
@@ -445,6 +498,10 @@ export default function App() {
     const url = new URL(window.location.href), token = url.searchParams.get('reset')
     if (token) { url.searchParams.delete('reset'); window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`) }
     return token
+  }), [verificationToken, setVerificationToken] = useState(() => {
+    const url = new URL(window.location.href), token = url.searchParams.get('verify')
+    if (token) { url.searchParams.delete('verify'); window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`) }
+    return token
   })
   const install = usePwaInstall()
   const refresh = useCallback(() => api('/me').then(setUser).catch(() => {}), [])
@@ -460,10 +517,14 @@ export default function App() {
   if (down) return <><PwaUpdateNotice install={install} /><main className="auth-main connection-state"><Brand /><span className="eyebrow">CONNESSIONE</span><h2>Non riesco a raggiungere il servizio</h2><p className="mu">Controlla la connessione oppure riprova tra qualche secondo.</p>{bootMessage && <p className="mu">{bootMessage}</p>}<button onClick={loadCatalog}>Riprova</button></main></>
   if (!ready || !cat) return <div className="center"><span className="spinner" /><span>Sto preparando Very Nails…</span></div>
   if (resetToken) return <><PwaUpdateNotice install={install} /><PasswordReset token={resetToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setResetToken(null) }} /><StoreInfo info={store} /></>
+  if (verificationToken) return <><PwaUpdateNotice install={install} /><EmailVerify token={verificationToken} onDone={() => { window.history.replaceState(null, '', window.location.pathname); setVerificationToken(null) }} /><StoreInfo info={store} /></>
   if (!user) return <><PwaUpdateNotice install={install} /><Auth install={install} onDone={(t, u) => { localStorage.setItem('tk', t); setUser(u); setTab(u.role === 'ADMIN' ? 'agenda' : 'book') }} /><StoreInfo info={store} /></>
   const admin = user.role === 'ADMIN'
   const tabs = admin ? [['agenda', 'Agenda'], ['customers', 'Clienti'], ['report', 'Report'], ['account', 'Account']] : [['book', 'Prenota'], ['mine', 'Prenotazioni'], ['card', 'Fidelity'], ['account', 'Account']]
-  const logout = () => { localStorage.removeItem('tk'); setUser(null); setTab('book') }
+  const logout = async () => {
+    try { await api('/session/logout', { method: 'POST' }) } catch { /* local logout must work offline too */ }
+    localStorage.removeItem('tk'); setUser(null); setTab('book')
+  }
   return <>
     <PwaUpdateNotice install={install} />
     {tab === 'book' && <Book cat={cat} user={user} done={() => { refresh(); setTab('mine') }} />}

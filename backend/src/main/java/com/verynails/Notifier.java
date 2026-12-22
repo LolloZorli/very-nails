@@ -52,6 +52,11 @@ public class Notifier {
       "Ciao " + customer + ",\nper scegliere una nuova password apri questo link entro 30 minuti:\n\n" + link + "\n\nSe non hai richiesto la modifica, ignora questa email.");
   }
 
+  public boolean verifyEmail(String email, String customer, String link) {
+    return send(email, "Conferma la tua email – " + storeName,
+      "Ciao " + customer + ",\nper verificare il tuo indirizzo email apri questo link entro 24 ore:\n\n" + link + "\n\nSe non hai creato un account, ignora questa email.");
+  }
+
   public boolean reminder(String email, String customer, String appointment) {
     return send(email, "Promemoria appuntamento – " + storeName,
       "Ciao " + customer + ",\nti ricordiamo il tuo appuntamento di domani, " + appointment + ".\n\nA presto!\n" + storeName);

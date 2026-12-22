@@ -4,9 +4,11 @@ import com.verynails.Catalog.Item;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
+import jakarta.servlet.http.HttpServletRequest;
 
 import java.time.*;
 import java.time.Duration;
@@ -21,6 +23,8 @@ public class Api {
   public record Login(String identifier, String phone, String password) {}
   public record PasswordForgot(String email) {}
   public record PasswordReset(String token, String password) {}
+  public record EmailToken(String token) {}
+  public record EmailAddress(String email) {}
   public record PasswordChange(String currentPassword, String newPassword) {}
   public record AccountDelete(String currentPassword) {}
   public record Edit(String start, Integer minutes) {}
@@ -28,7 +32,7 @@ public class Api {
   public record AdminBook(Long customerId, String serviceId, Map<String, Integer> extras, String start) {}
   public record Swap(Long firstId, Long secondId) {}
   public record Reschedule(String start) {}
-  public record UserView(Long id, String name, String phone, String email, String role, int stamps, int goal, int freeUsed, int totalVisits, boolean freeEligible) {}
+  public record UserView(Long id, String name, String phone, String email, String role, int stamps, int goal, int freeUsed, int totalVisits, boolean freeEligible, boolean emailVerified) {}
   public record BookingView(Long id, String service, String extras, String start, String end, int minutes, int price, boolean free, String status, String customer, String phone, String rescheduleStatus, String requestedStart) {}
   public record CustomerProfileView(UserView customer, String notes, List<BookingView> bookings) {}
   public record RescheduleView(Long id, Long bookingId, String customer, String phone, String service, String currentStart, String requestedStart) {}
@@ -36,7 +40,7 @@ public class Api {
   public record ReportView(String from, String to, long total, long confirmed, long completed, long pending, long cancelled, long noShow, long free, int revenue, long averageTicket, List<ServiceReport> services) {}
 
   private static final ZoneId ROME = ZoneId.of("Europe/Rome");
-  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final PasswordResetTokenRepo resetTokens; private final RescheduleRequestRepo rescheduleRequests; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier; private final AuthRateLimiter rateLimiter;
+  private final UserRepo users; private final BookingRepo bookings; private final ClosedDateRepo closedDates; private final PasswordResetTokenRepo resetTokens; private final EmailVerificationTokenRepo verificationTokens; private final RescheduleRequestRepo rescheduleRequests; private final Security sec; private final JdbcTemplate jdbc; private final Notifier notifier; private final AuthRateLimiter rateLimiter;
   @org.springframework.beans.factory.annotation.Value("${app.store.name}") private String storeName;
   @org.springframework.beans.factory.annotation.Value("${app.store.address}") private String storeAddress;
   @org.springframework.beans.factory.annotation.Value("${app.store.phone}") private String storePhone;
@@ -47,18 +51,32 @@ public class Api {
   private final BCryptPasswordEncoder enc = new BCryptPasswordEncoder();
   private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
 
-  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, PasswordResetTokenRepo resetTokens, RescheduleRequestRepo rescheduleRequests, Security sec, JdbcTemplate jdbc, Notifier notifier, AuthRateLimiter rateLimiter) {
-    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.resetTokens = resetTokens; this.rescheduleRequests = rescheduleRequests; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier; this.rateLimiter = rateLimiter;
+  public Api(UserRepo users, BookingRepo bookings, ClosedDateRepo closedDates, PasswordResetTokenRepo resetTokens, EmailVerificationTokenRepo verificationTokens, RescheduleRequestRepo rescheduleRequests, Security sec, JdbcTemplate jdbc, Notifier notifier, AuthRateLimiter rateLimiter) {
+    this.users = users; this.bookings = bookings; this.closedDates = closedDates; this.resetTokens = resetTokens; this.verificationTokens = verificationTokens; this.rescheduleRequests = rescheduleRequests; this.sec = sec; this.jdbc = jdbc; this.notifier = notifier; this.rateLimiter = rateLimiter;
   }
 
   private static ResponseStatusException err(HttpStatus s, String m) { return new ResponseStatusException(s, m); }
   private static String phone(String p) { return p == null ? "" : p.replaceAll("[^0-9+]", ""); }
   private static void admin(AppUser u) { if (!"ADMIN".equals(u.role)) throw err(FORBIDDEN, "Solo per il negozio"); }
+  private void limitByClientIp(HttpServletRequest request, String action, int maximum, Duration window, String message) {
+    String ip = request.getHeader("CF-Connecting-IP");
+    if (ip == null || !ip.matches("[0-9a-fA-F:.]{3,45}")) ip = request.getHeader("True-Client-IP");
+    if (ip == null || !ip.matches("[0-9a-fA-F:.]{3,45}")) {
+      String forwarded = request.getHeader("X-Forwarded-For");
+      if (forwarded != null && !forwarded.isBlank()) {
+        String[] chain = forwarded.split(",");
+        String candidate = chain[chain.length - 1].trim();
+        if (candidate.matches("[0-9a-fA-F:.]{3,45}")) ip = candidate;
+      }
+    }
+    if (ip == null || !ip.matches("[0-9a-fA-F:.]{3,45}")) ip = request.getRemoteAddr();
+    rateLimiter.check(action + "-ip", ip, maximum, window, message);
+  }
   private boolean freeEligible(AppUser u) {
     return u.stamps >= Catalog.GOAL && !bookings.existsByUserIdAndFreeAndStatusIn(u.id, true, List.of("PENDING", "BOOKED"));
   }
 
-  private UserView view(AppUser u) { return new UserView(u.id, u.name, u.phone, u.email, u.role, u.stamps, Catalog.GOAL, u.freeUsed, u.totalVisits, freeEligible(u)); }
+  private UserView view(AppUser u) { return new UserView(u.id, u.name, u.phone, u.email, u.role, u.stamps, Catalog.GOAL, u.freeUsed, u.totalVisits, freeEligible(u), u.emailVerified); }
 
   private void lockBookingWrites() {
     jdbc.queryForList("select 1 from (select pg_advisory_xact_lock(42)) t");
@@ -83,8 +101,9 @@ public class Api {
   }
 
   // ---------- accesso ----------
-  @PostMapping("/auth/register")
-  public Map<String, Object> register(@RequestBody Reg r) {
+  @PostMapping("/auth/register") @Transactional
+  public Map<String, Object> register(@RequestBody Reg r, HttpServletRequest request) {
+    limitByClientIp(request, "register", 20, Duration.ofHours(1), "Troppe richieste da questa rete. Riprova tra un'ora.");
     rateLimiter.check("register", r == null ? "" : (r.phone() == null ? r.email() : phone(r.phone())), 5, Duration.ofHours(1), "Troppi tentativi di registrazione. Riprova tra un'ora.");
     if (r == null) throw err(BAD_REQUEST, "Inserisci i dati per creare l'account");
     String ph = phone(r.phone());
@@ -93,12 +112,15 @@ public class Api {
     if (users.findByPhone(ph).isPresent()) throw err(CONFLICT, "Questo numero è già registrato: accedi");
     if (users.findByEmailIgnoreCase(r.email().trim()).isPresent()) throw err(CONFLICT, "Questa email è già registrata");
     AppUser u = new AppUser(); u.name = r.name().trim(); u.phone = ph; u.email = r.email().trim().toLowerCase(); u.passwordHash = enc.encode(r.password());
+    u.emailVerified = false;
     users.save(u);
-    return Map.of("token", sec.token(u), "user", view(u));
+    boolean emailSent = sendEmailVerification(u);
+    return Map.of("verificationRequired", true, "emailSent", emailSent);
   }
 
   @PostMapping("/auth/login")
-  public Map<String, Object> login(@RequestBody Login r) {
+  public Map<String, Object> login(@RequestBody Login r, HttpServletRequest request) {
+    limitByClientIp(request, "login", 60, Duration.ofMinutes(15), "Troppi tentativi da questa rete. Riprova tra 15 minuti.");
     if (r == null) throw err(BAD_REQUEST, "Inserisci telefono o email e password");
     String rawIdentifier = r.identifier() == null ? r.phone() : r.identifier();
     String identifier = rawIdentifier == null ? "" : rawIdentifier.trim();
@@ -107,16 +129,60 @@ public class Api {
       ? users.findByEmailIgnoreCase(identifier).orElse(null)
       : users.findByPhone(phone(identifier)).orElse(null);
     if (u == null || r.password() == null || !enc.matches(r.password(), u.passwordHash)) throw err(UNAUTHORIZED, "Telefono o password errati");
+    if (!u.emailVerified) throw err(UNAUTHORIZED, "Verifica l’email dal link che ti abbiamo inviato prima di accedere");
     return Map.of("token", sec.token(u), "user", view(u));
   }
 
+  @PostMapping("/auth/email/verify") @Transactional
+  public Map<String, Boolean> verifyEmail(@RequestBody EmailToken request, HttpServletRequest httpRequest) {
+    limitByClientIp(httpRequest, "email-verify", 60, Duration.ofHours(1), "Troppi tentativi da questa rete. Riprova più tardi.");
+    rateLimiter.check("email-verify", request == null ? "" : request.token(), 10, Duration.ofHours(1), "Troppi tentativi. Richiedi un nuovo link.");
+    if (request == null || request.token() == null || request.token().isBlank()) throw err(BAD_REQUEST, "Link di verifica non valido o scaduto");
+    LocalDateTime now = LocalDateTime.now(ROME);
+    verificationTokens.deleteByExpiresAtBefore(now);
+    EmailVerificationToken token = verificationTokens.findByTokenHashAndExpiresAtAfter(tokenHash(request.token()), now)
+      .orElseThrow(() -> err(BAD_REQUEST, "Link di verifica non valido o scaduto"));
+    AppUser user = users.findById(token.userId).orElseThrow(() -> err(BAD_REQUEST, "Link di verifica non valido o scaduto"));
+    user.emailVerified = true;
+    users.save(user);
+    verificationTokens.deleteByUserId(user.id);
+    return Map.of("ok", true);
+  }
+
+  @PostMapping("/auth/email/resend") @Transactional
+  public Map<String, Boolean> resendEmailVerification(@RequestBody EmailAddress request, HttpServletRequest httpRequest) {
+    limitByClientIp(httpRequest, "email-resend", 10, Duration.ofMinutes(30), "Troppe richieste da questa rete. Riprova tra 30 minuti.");
+    String email = request == null || request.email() == null ? "" : request.email().trim().toLowerCase();
+    rateLimiter.check("email-resend", email, 3, Duration.ofMinutes(30), "Troppe richieste. Riprova tra 30 minuti.");
+    users.findByEmailIgnoreCase(email).filter(user -> !user.emailVerified).ifPresent(this::sendEmailVerification);
+    return Map.of("ok", true);
+  }
+
+  private boolean sendEmailVerification(AppUser user) {
+    verificationTokens.deleteByUserId(user.id);
+    byte[] raw = new byte[32]; RANDOM.nextBytes(raw);
+    String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+    EmailVerificationToken saved = new EmailVerificationToken();
+    saved.tokenHash = tokenHash(token); saved.userId = user.id; saved.expiresAt = LocalDateTime.now(ROME).plusHours(24);
+    verificationTokens.save(saved);
+    return notifier.verifyEmail(user.email, user.name, frontendUrl + "/?verify=" + token);
+  }
+
+  @PreAuthorize("isAuthenticated()") @PostMapping("/session/logout")
+  public Map<String, Boolean> logout(@RequestAttribute("user") AppUser u) {
+    u.authVersion++;
+    users.save(u);
+    return Map.of("ok", true);
+  }
+
   @PostMapping("/auth/password/forgot") @Transactional
-  public Map<String, Boolean> forgotPassword(@RequestBody PasswordForgot request) {
+  public Map<String, Boolean> forgotPassword(@RequestBody PasswordForgot request, HttpServletRequest httpRequest) {
+    limitByClientIp(httpRequest, "password-forgot", 10, Duration.ofMinutes(30), "Troppe richieste da questa rete. Riprova tra 30 minuti.");
     String email = request == null || request.email() == null ? "" : request.email().trim().toLowerCase();
     rateLimiter.check("password-forgot", email, 3, Duration.ofMinutes(30), "Troppe richieste. Riprova tra 30 minuti.");
     LocalDateTime now = LocalDateTime.now(ROME);
     resetTokens.deleteByExpiresAtBefore(now);
-    users.findByEmailIgnoreCase(email).ifPresent(u -> {
+    users.findByEmailIgnoreCase(email).filter(u -> u.emailVerified).ifPresent(u -> {
       resetTokens.deleteByUserId(u.id);
       byte[] raw = new byte[32]; RANDOM.nextBytes(raw);
       String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
@@ -129,7 +195,8 @@ public class Api {
   }
 
   @PostMapping("/auth/password/reset") @Transactional
-  public Map<String, Boolean> resetPassword(@RequestBody PasswordReset request) {
+  public Map<String, Boolean> resetPassword(@RequestBody PasswordReset request, HttpServletRequest httpRequest) {
+    limitByClientIp(httpRequest, "password-reset", 40, Duration.ofHours(1), "Troppi tentativi da questa rete. Richiedi un nuovo link più tardi.");
     rateLimiter.check("password-reset", request == null ? "" : request.token(), 8, Duration.ofHours(1), "Troppi tentativi. Richiedi un nuovo link di recupero.");
     if (request == null || request.password() == null || request.password().length() < 10)
       throw err(BAD_REQUEST, "La password deve avere almeno 10 caratteri");
@@ -137,6 +204,7 @@ public class Api {
     PasswordResetToken token = resetTokens.findByTokenHashAndExpiresAtAfter(tokenHash(request.token()), LocalDateTime.now(ROME))
       .orElseThrow(() -> err(BAD_REQUEST, "Link di recupero non valido o scaduto"));
     AppUser user = users.findById(token.userId).orElseThrow(() -> err(BAD_REQUEST, "Link di recupero non valido o scaduto"));
+    if (!user.emailVerified) throw err(BAD_REQUEST, "Verifica l’indirizzo email prima di reimpostare la password");
     user.passwordHash = enc.encode(request.password()); user.authVersion++; users.save(user);
     resetTokens.deleteByUserId(user.id);
     return Map.of("ok", true);
@@ -150,10 +218,10 @@ public class Api {
   @GetMapping("/catalog")
   public Map<String, Object> catalog() { return Map.of("services", Catalog.SERVICES, "extras", Catalog.EXTRAS, "goal", Catalog.GOAL); }
 
-  @GetMapping("/me")
+  @PreAuthorize("isAuthenticated()") @GetMapping("/me")
   public UserView me(@RequestAttribute("user") AppUser u) { return view(u); }
 
-  @PutMapping("/me/password")
+  @PreAuthorize("isAuthenticated()") @PutMapping("/me/password")
   public Map<String, Object> changePassword(@RequestAttribute("user") AppUser u, @RequestBody PasswordChange p) {
     if (p == null) throw err(BAD_REQUEST, "Inserisci la password attuale e quella nuova");
     if (p.currentPassword() == null || !enc.matches(p.currentPassword(), u.passwordHash)) throw err(UNAUTHORIZED, "La password attuale non è corretta");
@@ -162,23 +230,28 @@ public class Api {
     return Map.of("ok", true, "token", sec.token(u));
   }
 
-  @PutMapping("/me/email")
+  @PreAuthorize("isAuthenticated()") @PutMapping("/me/email")
   public UserView changeEmail(@RequestAttribute("user") AppUser u, @RequestBody Map<String, String> body) {
     if (body == null) throw err(BAD_REQUEST, "Inserisci un indirizzo email valido");
     String email = body.getOrDefault("email", "").trim().toLowerCase();
     if (!email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) throw err(BAD_REQUEST, "Inserisci un indirizzo email valido");
     if (users.findByEmailIgnoreCase(email).filter(other -> !other.id.equals(u.id)).isPresent()) throw err(CONFLICT, "Questa email è già associata a un account");
-    u.email = email; return view(users.save(u));
+    if (!email.equalsIgnoreCase(u.email)) {
+      u.email = email; u.emailVerified = false;
+      users.save(u);
+      sendEmailVerification(u);
+    }
+    return view(users.save(u));
   }
 
-  @GetMapping("/me/export") @Transactional(readOnly = true)
+  @PreAuthorize("isAuthenticated()") @GetMapping("/me/export") @Transactional(readOnly = true)
   public Map<String, Object> exportMyData(@RequestAttribute("user") AppUser u) {
     List<BookingView> history = bookings.findByUserIdOrderByStartAtDesc(u.id).stream().map(this::view).toList();
     return Map.of("createdAt", LocalDateTime.now(ROME).toString(), "profile", view(u), "bookings", history,
       "notesAssociatedWithProfile", u.adminNotes == null ? "" : u.adminNotes);
   }
 
-  @DeleteMapping("/me") @Transactional
+  @PreAuthorize("isAuthenticated()") @DeleteMapping("/me") @Transactional
   public Map<String, Boolean> deleteMyAccount(@RequestAttribute("user") AppUser u, @RequestBody AccountDelete request) {
     if (!"CLIENT".equals(u.role)) throw err(FORBIDDEN, "Per cancellare l’account amministrativo contatta il supporto del negozio.");
     if (request == null || request.currentPassword() == null || !enc.matches(request.currentPassword(), u.passwordHash))
@@ -228,13 +301,13 @@ public class Api {
     return out;
   }
 
-  @GetMapping("/slots")
+  @PreAuthorize("isAuthenticated()") @GetMapping("/slots")
   public List<String> slots(@RequestParam String date, @RequestParam int minutes) {
     if (minutes < 5 || minutes > 480) throw err(BAD_REQUEST, "La durata deve essere tra 5 e 480 minuti");
     return freeSlots(parseDate(date), minutes);
   }
 
-  @GetMapping("/admin/calendar")
+  @PreAuthorize("hasRole('ADMIN')") @GetMapping("/admin/calendar")
   public List<BookingView> adminCalendar(@RequestAttribute("user") AppUser a, @RequestParam String from, @RequestParam String to) {
     admin(a);
     LocalDate first = parseDate(from), last = parseDate(to);
@@ -243,7 +316,7 @@ public class Api {
       .filter(Api::active).map(this::view).toList();
   }
 
-  @PostMapping("/admin/bookings") @Transactional
+  @PreAuthorize("hasRole('ADMIN')") @PostMapping("/admin/bookings") @Transactional
   public BookingView createForCustomer(@RequestAttribute("user") AppUser a, @RequestBody AdminBook b) {
     admin(a);
     if (b == null || b.customerId() == null || b.serviceId() == null || b.start() == null) throw err(BAD_REQUEST, "Seleziona cliente, trattamento e orario");
@@ -271,7 +344,7 @@ public class Api {
     return view(saved);
   }
 
-  @PostMapping("/admin/bookings/swap") @Transactional
+  @PreAuthorize("hasRole('ADMIN')") @PostMapping("/admin/bookings/swap") @Transactional
   public Map<String, Boolean> swapAppointments(@RequestAttribute("user") AppUser a, @RequestBody Swap body) {
     admin(a);
     if (body == null || body.firstId() == null || body.secondId() == null || body.firstId().equals(body.secondId())) throw err(BAD_REQUEST, "Seleziona due appuntamenti diversi");
@@ -295,7 +368,7 @@ public class Api {
     return Map.of("ok", true);
   }
 
-  @PostMapping("/bookings") @Transactional
+  @PreAuthorize("isAuthenticated()") @PostMapping("/bookings") @Transactional
   public BookingView create(@RequestAttribute("user") AppUser u, @RequestBody Book b) {
     if (b == null || b.serviceId() == null || b.start() == null) throw err(BAD_REQUEST, "Seleziona un servizio e un orario");
     lockBookingWrites(); // evita doppie prenotazioni concorrenti
@@ -323,12 +396,12 @@ public class Api {
     return view(saved);
   }
 
-  @GetMapping("/bookings/mine")
+  @PreAuthorize("isAuthenticated()") @GetMapping("/bookings/mine")
   public List<BookingView> mine(@RequestAttribute("user") AppUser u) {
     return bookings.findByUserIdOrderByStartAtDesc(u.id).stream().map(this::view).toList();
   }
 
-  @PostMapping("/bookings/{id}/reschedule") @Transactional
+  @PreAuthorize("isAuthenticated()") @PostMapping("/bookings/{id}/reschedule") @Transactional
   public Map<String, Boolean> requestReschedule(@RequestAttribute("user") AppUser u, @PathVariable Long id, @RequestBody Reschedule body) {
     lockBookingWrites();
     Booking booking = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
@@ -356,7 +429,7 @@ public class Api {
     return Map.of("ok", true);
   }
 
-  @DeleteMapping("/bookings/{id}/reschedule") @Transactional
+  @PreAuthorize("isAuthenticated()") @DeleteMapping("/bookings/{id}/reschedule") @Transactional
   public Map<String, Boolean> withdrawReschedule(@RequestAttribute("user") AppUser u, @PathVariable Long id) {
     Booking booking = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
     if (!booking.userId.equals(u.id)) throw err(FORBIDDEN, "Non consentito");
@@ -369,7 +442,7 @@ public class Api {
     return value.atZone(ROME).format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM 'alle' HH:mm", Locale.ITALIAN));
   }
 
-  @DeleteMapping("/bookings/{id}") @Transactional
+  @PreAuthorize("isAuthenticated()") @DeleteMapping("/bookings/{id}") @Transactional
   public Map<String, Boolean> cancel(@RequestAttribute("user") AppUser u, @PathVariable Long id) {
     lockBookingWrites();
     Booking k = bookings.findById(id).orElseThrow(() -> err(NOT_FOUND, "Prenotazione non trovata"));
@@ -382,13 +455,13 @@ public class Api {
   }
 
   // ---------- area negozio ----------
-  @GetMapping("/admin/agenda")
+  @PreAuthorize("hasRole('ADMIN')") @GetMapping("/admin/agenda")
   public List<BookingView> agenda(@RequestAttribute("user") AppUser a, @RequestParam String date) {
     admin(a); LocalDate d = parseDate(date);
     return bookings.findByStartAtBetweenOrderByStartAt(d.atStartOfDay(), d.plusDays(1).atStartOfDay()).stream().map(this::view).toList();
   }
 
-  @GetMapping("/admin/reschedules")
+  @PreAuthorize("hasRole('ADMIN')") @GetMapping("/admin/reschedules")
   public List<RescheduleView> pendingReschedules(@RequestAttribute("user") AppUser a) {
     admin(a);
     return rescheduleRequests.findByStatusOrderByCreatedAtAsc("PENDING").stream().map(request -> {
@@ -401,7 +474,7 @@ public class Api {
     }).toList();
   }
 
-  @PostMapping("/admin/reschedules/{id}/accept") @Transactional
+  @PreAuthorize("hasRole('ADMIN')") @PostMapping("/admin/reschedules/{id}/accept") @Transactional
   public Map<String, Boolean> acceptReschedule(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
     admin(a); lockBookingWrites();
     RescheduleRequest request = rescheduleRequests.findById(id).orElseThrow(() -> err(NOT_FOUND, "Proposta non trovata"));
@@ -419,7 +492,7 @@ public class Api {
     return Map.of("ok", true);
   }
 
-  @PostMapping("/admin/reschedules/{id}/reject") @Transactional
+  @PreAuthorize("hasRole('ADMIN')") @PostMapping("/admin/reschedules/{id}/reject") @Transactional
   public Map<String, Boolean> rejectReschedule(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
     admin(a);
     RescheduleRequest request = rescheduleRequests.findById(id).orElseThrow(() -> err(NOT_FOUND, "Proposta non trovata"));
@@ -429,14 +502,14 @@ public class Api {
     return Map.of("ok", true);
   }
 
-  @GetMapping("/admin/customers")
+  @PreAuthorize("hasRole('ADMIN')") @GetMapping("/admin/customers")
   public List<UserView> customers(@RequestAttribute("user") AppUser a, @RequestParam(defaultValue = "") String q) {
     admin(a);
     String term = q == null ? "" : q.trim().substring(0, Math.min(q.trim().length(), 100));
     return users.searchClients(term, org.springframework.data.domain.PageRequest.of(0, 100)).stream().map(this::view).toList();
   }
 
-  @GetMapping("/admin/customers/{id}")
+  @PreAuthorize("hasRole('ADMIN')") @GetMapping("/admin/customers/{id}")
   public CustomerProfileView customer(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
     admin(a);
     AppUser customer = users.findById(id).filter(u -> "CLIENT".equals(u.role)).orElseThrow(() -> err(NOT_FOUND, "Cliente non trovato"));
@@ -444,7 +517,7 @@ public class Api {
     return new CustomerProfileView(view(customer), customer.adminNotes == null ? "" : customer.adminNotes, history);
   }
 
-  @PutMapping("/admin/customers/{id}/notes")
+  @PreAuthorize("hasRole('ADMIN')") @PutMapping("/admin/customers/{id}/notes")
   public Map<String, Boolean> updateCustomerNotes(@RequestAttribute("user") AppUser a, @PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
     admin(a);
     AppUser customer = users.findById(id).filter(u -> "CLIENT".equals(u.role)).orElseThrow(() -> err(NOT_FOUND, "Cliente non trovato"));
@@ -454,13 +527,13 @@ public class Api {
     return Map.of("ok", true);
   }
 
-  @GetMapping("/admin/pending")
+  @PreAuthorize("hasRole('ADMIN')") @GetMapping("/admin/pending")
   public List<BookingView> pending(@RequestAttribute("user") AppUser a) {
     admin(a);
     return bookings.findByStatusOrderByStartAt("PENDING").stream().map(this::view).toList();
   }
 
-  @GetMapping("/admin/reports")
+  @PreAuthorize("hasRole('ADMIN')") @GetMapping("/admin/reports")
   public ReportView report(@RequestAttribute("user") AppUser a, @RequestParam String from, @RequestParam String to) {
     admin(a);
     LocalDate start = parseDate(from), end = parseDate(to);
@@ -495,24 +568,24 @@ public class Api {
       ((Number) row.get("free")).longValue(), revenue, completed == 0 ? 0 : revenue / completed, byService);
   }
 
-  @GetMapping("/admin/closures")
+  @PreAuthorize("hasRole('ADMIN')") @GetMapping("/admin/closures")
   public List<Map<String, String>> closures(@RequestAttribute("user") AppUser a) {
     admin(a); return closedDates.findAll().stream().sorted(Comparator.comparing(c -> c.date)).map(c -> Map.of("date", c.date.toString(), "note", c.note)).toList();
   }
 
-  @PutMapping("/admin/closures/{date}")
+  @PreAuthorize("hasRole('ADMIN')") @PutMapping("/admin/closures/{date}")
   public Map<String, Boolean> closeDate(@RequestAttribute("user") AppUser a, @PathVariable String date, @RequestBody(required = false) Map<String, String> body) {
     admin(a); LocalDate d = parseDate(date); ClosedDate c = new ClosedDate(); c.date = d;
     c.note = body == null || body.getOrDefault("note", "").isBlank() ? "Chiusura" : body.get("note").trim(); closedDates.save(c); return Map.of("ok", true);
   }
 
-  @DeleteMapping("/admin/closures/{date}")
+  @PreAuthorize("hasRole('ADMIN')") @DeleteMapping("/admin/closures/{date}")
   public Map<String, Boolean> reopenDate(@RequestAttribute("user") AppUser a, @PathVariable String date) {
     admin(a); closedDates.deleteById(parseDate(date)); return Map.of("ok", true);
   }
 
   /** Conferma una richiesta (o sposta/ridimensiona una prenotazione): orario e durata si possono cambiare. */
-  @PostMapping("/admin/bookings/{id}/confirm") @Transactional
+  @PreAuthorize("hasRole('ADMIN')") @PostMapping("/admin/bookings/{id}/confirm") @Transactional
   public Map<String, Boolean> confirm(@RequestAttribute("user") AppUser a, @PathVariable Long id, @RequestBody(required = false) Edit e) {
     admin(a);
     lockBookingWrites();
@@ -538,7 +611,7 @@ public class Api {
   }
 
   /** Trattamento eseguito: aggiunge il timbro (o consuma il gratis). */
-  @PostMapping("/admin/bookings/{id}/done") @Transactional
+  @PreAuthorize("hasRole('ADMIN')") @PostMapping("/admin/bookings/{id}/done") @Transactional
   public Map<String, Boolean> done(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
     admin(a);
     lockBookingWrites();
@@ -551,7 +624,7 @@ public class Api {
     return Map.of("ok", true);
   }
 
-  @PostMapping("/admin/bookings/{id}/noshow") @Transactional
+  @PreAuthorize("hasRole('ADMIN')") @PostMapping("/admin/bookings/{id}/noshow") @Transactional
   public Map<String, Boolean> noshow(@RequestAttribute("user") AppUser a, @PathVariable Long id) {
     admin(a);
     lockBookingWrites();

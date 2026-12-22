@@ -9,6 +9,9 @@ import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -17,7 +20,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Optional;
 
-/** Token firmato (HMAC) valido 90 giorni + controllo di accesso sulle API. */
+/** Token firmato (HMAC) valido 12 ore + controllo di accesso sulle API. */
 @Component
 public class Security implements HandlerInterceptor, WebMvcConfigurer {
   private final SecretKeySpec key;
@@ -38,7 +41,7 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
   }
 
   public String token(AppUser user) {
-    String p = user.id + "." + (System.currentTimeMillis() + 90L * 86400000) + "." + user.authVersion;
+    String p = user.id + "." + (System.currentTimeMillis() + 12L * 60 * 60 * 1000) + "." + user.authVersion;
     return p + "." + sig(p);
   }
 
@@ -53,7 +56,13 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
         String signature = p[p.length - 1];
         if (MessageDigest.isEqual(sig(payload).getBytes(StandardCharsets.UTF_8), signature.getBytes(StandardCharsets.UTF_8)) && Long.parseLong(p[1]) > System.currentTimeMillis()) {
           var u = users.findById(Long.parseLong(p[0]));
-          if (u.isPresent() && u.get().authVersion == tokenVersion) { rq.setAttribute("user", u.get()); return true; }
+          if (u.isPresent() && u.get().authVersion == tokenVersion) {
+            AppUser user = u.get();
+            rq.setAttribute("user", user);
+            SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+              user, null, java.util.List.of(new SimpleGrantedAuthority("ROLE_" + user.role))));
+            return true;
+          }
         }
       }
     } catch (NumberFormatException ignored) {}
@@ -62,6 +71,11 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
     rs.setCharacterEncoding(StandardCharsets.UTF_8.name());
     rs.getWriter().write("{\"message\":\"Accesso scaduto, effettua di nuovo il login\"}");
     return false;
+  }
+
+  @Override
+  public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception exception) {
+    SecurityContextHolder.clearContext();
   }
 
   @Override
@@ -76,7 +90,7 @@ public class Security implements HandlerInterceptor, WebMvcConfigurer {
         return true;
       }
     }).addPathPatterns("/api/**");
-    r.addInterceptor(this).addPathPatterns("/api/**").excludePathPatterns("/api/auth/**", "/api/catalog");
+    r.addInterceptor(this).addPathPatterns("/api/**").excludePathPatterns("/api/auth/**", "/api/catalog", "/api/store");
   }
 
   @Override

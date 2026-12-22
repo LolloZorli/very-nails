@@ -7,6 +7,7 @@ Applicazione web installabile per gestire prenotazioni, agenda e fidelity card d
 ### Clienti
 
 - Creare un account con nome, telefono, email e password.
+- Verificare l’email prima del primo accesso; chiedere un nuovo link dalla schermata di accesso o dall’account.
 - Accedere usando il **telefono oppure l’email** associata all’account e la password.
 - Consultare servizi, prezzi, durata e aggiunte disponibili.
 - Inviare una richiesta scegliendo giorno e orario disponibili.
@@ -83,6 +84,7 @@ Il file `render.yaml` definisce i servizi Render. Per configurarli:
 | `DB_PASSWORD` | Obbligatoria | Password PostgreSQL |
 | `ADMIN_PHONE` | Obbligatoria | Numero iniziale dell’account amministrativo |
 | `ADMIN_PASSWORD` | Obbligatoria | Password iniziale, almeno 10 caratteri |
+| `ADMIN_PASSWORD_VERSION` | Facoltativa | Per ruotare la password admin da Render, imposta un valore nuovo (per esempio `2026-12`). La rotazione incrementa la versione di autenticazione e revoca i token esistenti. Cambiare solo `ADMIN_PASSWORD` non sovrascrive una password aggiornata dall’app. |
 | `ADMIN_EMAIL` | Raccomandata | Email iniziale dell’admin e destinatario delle nuove richieste |
 | `APP_SECRET` | Obbligatoria | Segreto HMAC; generato dal Blueprint |
 | `FRONTEND_URL` | Obbligatoria | Origine HTTPS frontend, usata per CORS e link di reset |
@@ -100,13 +102,15 @@ Per Render Free è previsto l’invio tramite `BREVO_API_KEY`, che usa l’API H
 
 Al primo avvio, il backend crea o promuove l’account corrispondente a `ADMIN_PHONE`. Usa `ADMIN_PHONE` e `ADMIN_PASSWORD` per il primo accesso; puoi poi entrare con telefono o email. La password e l’email impostate su Render sono iniziali: i successivi cambi dall’app restano salvati dopo un riavvio. Per cambiare l’email admin, usa la scheda Account.
 
-Le nuove clienti devono registrarsi con telefono ed email. Per gli accessi successivi si può usare uno dei due identificativi. Il reset password invia il link all’email dell’account.
+Le nuove clienti devono registrarsi con telefono ed email. Devono verificare l’indirizzo dal link inviato prima del primo accesso; se l’email non arriva, possono chiedere un nuovo link. Per gli accessi successivi si può usare uno dei due identificativi. Il reset password invia il link all’email verificata dell’account.
 
 ## Database e migrazioni
 
 Flyway applica automaticamente le migrazioni in `backend/src/main/resources/db/migration`. Le migrazioni già applicate non vanno modificate o cancellate; per cambiare lo schema si aggiunge una nuova migrazione `Vn__descrizione.sql`. Hibernate controlla lo schema con `ddl-auto=validate` senza modificarlo autonomamente. Non cancellare `flyway_schema_history`.
 
-La migrazione V5 aggiunge note amministrative, stato dei promemoria e contatori persistenti per limitare i tentativi di autenticazione. La migrazione V6 aggiunge le proposte di spostamento appuntamento. Il backend limita login (10 tentativi per identificativo ogni 15 minuti), reset richiesti (3 per email ogni 30 minuti), verifica dei token di reset (8 ogni ora) e registrazioni (5 per telefono ogni ora). Le soglie sono applicate lato server e condivise tra istanze tramite PostgreSQL.
+La migrazione V5 aggiunge note amministrative, stato dei promemoria e contatori persistenti per limitare i tentativi di autenticazione. La migrazione V6 aggiunge le proposte di spostamento; V7 aggiunge verifica email e versione di rotazione della password admin. Il backend applica limiti condivisi tramite PostgreSQL: login (10 per identificativo e 60 per IP ogni 15 minuti), registrazioni (5 per telefono e 20 per IP ogni ora), reset richiesti (3 per email e 10 per IP ogni 30 minuti), reset token (8 per token e 40 per IP ogni ora), verifica e reinvio email. Per l’IP usa gli header inoltrati da Render (preferendo `CF-Connecting-IP` e `True-Client-IP`).
+
+Le operazioni personali richiedono `@PreAuthorize("isAuthenticated()")`; quelle del negozio richiedono `@PreAuthorize("hasRole('ADMIN')")`, oltre alla verifica del token firmato eseguita dal backend. I token durano 12 ore; la migrazione V7 revoca i token più vecchi e chiederà a tutti di accedere di nuovo una sola volta. Uscire dall’account li revoca anche lato server per tutti i dispositivi. Il frontend li conserva in `localStorage`, quindi una vulnerabilità XSS resterebbe un rischio: per passare a cookie `HttpOnly` serve prima configurare frontend e API sotto domini compatibili e adeguare CORS e protezione CSRF.
 
 I promemoria automatici vengono controllati ogni 15 minuti e inviati nell’intervallo tra 23 e 24 ore prima dell’appuntamento confermato. Configura `BREVO_API_KEY` e `MAIL_FROM` oppure SMTP. Sul piano gratuito Render il processo può sospendersi quando inattivo: il controllo pianificato potrebbe quindi slittare o non partire all’ora prevista. Per puntualità garantita serve un servizio sempre attivo o uno scheduler esterno.
 
@@ -139,11 +143,9 @@ render.yaml  Blueprint dei servizi Render
 
 Catalogo, prezzi, durate, orari settimanali e soglia fidelity sono definiti in `backend/src/main/java/com/verynails/Catalog.java`. La palette e il layout responsive sono in `frontend/src/style.css`.
 
-## Possibili evoluzioni
+## Prossimi miglioramenti possibili
 
-- **Notifiche PWA avanzate:** la PWA avvisa quando è disponibile un aggiornamento; si può aggiungere anche un riepilogo delle novità della versione.
-- **Report esportabili:** i riepiloghi per periodo sono disponibili nell’app; si possono aggiungere download CSV e filtri più dettagliati.
-- **Promemoria SMS:** ora è disponibile il promemoria email automatico; SMS può essere aggiunto collegando un provider dedicato.
-- **Conferma email dell’indirizzo:** utile per ridurre errori di digitazione e rendere più affidabile il recupero password.
-- **Limite per indirizzo IP:** i tentativi sono già limitati per identificativo; un livello aggiuntivo per IP e un CAPTCHA adattivo possono proteggere meglio da attacchi distribuiti.
-- **Sessioni più protette:** valutare token brevi e cookie `HttpOnly` per ridurre l’esposizione del token oggi conservato nel browser.
+- **Cookie `HttpOnly`:** ridurrebbe l’esposizione del token a JavaScript; richiede una configurazione dei domini frontend/API compatibile, oltre a CORS e protezione CSRF.
+- **MFA per l’amministrazione:** aggiungere un secondo fattore per proteggere l’account del negozio.
+- **Report esportabili:** aggiungere download CSV e filtri più dettagliati ai riepiloghi già disponibili.
+- **Promemoria SMS:** collegare un provider dedicato come canale aggiuntivo alle email.
